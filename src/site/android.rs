@@ -5,7 +5,7 @@ use nsh::{
         self, JNIEnv,
         objects::{JObject, JString, JValue},
     },
-    presenting_activity, with_env,
+    native_view, presenting_activity, with_env,
 };
 use nsh_core::prelude::{blocking, run_on_main_thread};
 use zeroize::Zeroizing;
@@ -32,6 +32,35 @@ fn manager<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JObject<'a>> {
         &[],
     )?
     .l()
+}
+
+/// Android's estimate for the current document, never a sign-in signal.
+/// NSH wraps the WebView in a single-child native view. If the wrapper is
+/// unavailable, fall back to the regular loading message.
+pub(crate) async fn progress(node: nsh_core::NodeId) -> Option<i32> {
+    on_ui(move |env| {
+        let Some(host) = native_view(env, node)? else {
+            return Ok(None);
+        };
+        if !env.is_instance_of(host.as_obj(), "android/view/ViewGroup")? {
+            return Ok(None);
+        }
+        let page = env
+            .call_method(
+                host.as_obj(),
+                "getChildAt",
+                "(I)Landroid/view/View;",
+                &[JValue::Int(0)],
+            )?
+            .l()?;
+        if page.is_null() || !env.is_instance_of(&page, "android/webkit/WebView")? {
+            return Ok(None);
+        }
+        Ok(Some(env.call_method(page, "getProgress", "()I", &[])?.i()?))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(super) async fn secure(enabled: bool) -> Result<()> {

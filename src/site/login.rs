@@ -11,6 +11,14 @@ const DIRTY: &str = "web-sign-in-open";
 pub const URL: &str = "https://x.com/i/flow/login";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
 
+#[cfg(target_os = "android")]
+pub(crate) use super::android::progress;
+
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn progress(_: nsh_core::NodeId) -> Option<i32> {
+    None
+}
+
 pub fn trusted(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| {
         url.scheme() == "https"

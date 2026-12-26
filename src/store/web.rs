@@ -38,15 +38,10 @@ impl Store {
             match result {
                 Ok(()) => {
                     self.web_state.set(WebState::Ready);
-                    self.web_loading.set(true);
+                    // WebView can wait for a late resource long after X has
+                    // started drawing. Never discard the page just because
+                    // Android hasn't sent onPageFinished yet.
                     self.owner.run(|| {
-                        set_timeout(Duration::from_secs(40), move || {
-                            if self.web_current(serial) && self.web_loading.get() {
-                                self.web_error(
-                                    "X took too long to load. Check your connection and try again.",
-                                );
-                            }
-                        });
                         set_timeout(Duration::from_secs(600), move || {
                             if self.web_current(serial) && self.web_state.get() == WebState::Ready {
                                 self.web_error("Sign-in timed out. Start again.");

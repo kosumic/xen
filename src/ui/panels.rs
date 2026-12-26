@@ -5,7 +5,8 @@ use crate::{
     store::{Theme, WebState},
 };
 use nsh_base::input;
-use std::rc::Rc;
+use nsh_core::WebLoad;
+use std::{rc::Rc, time::Duration};
 
 fn option(title: impl Into<String>, icon_name: Icon, press: impl Fn() + 'static) -> View {
     let title = title.into();
@@ -237,28 +238,71 @@ fn login(s: Store) -> View {
         .child(when(move || s.signing.get(), signing).otherwise(move || setup(s)))
 }
 
+fn web_progress(browser: ElementRef) -> View {
+    // Both tasks belong to the loading notice and stop when it disappears.
+    let slow = signal(false);
+    let progress = signal(None);
+    set_timeout(Duration::from_secs(8), move || slow.set(true));
+    spawn(async move {
+        loop {
+            timer(Duration::from_secs(1)).await;
+            let Some(node) = browser.node() else { break };
+            let Some(percent) = website::progress(node).await else {
+                break;
+            };
+            // X can still be rendering its form after Android reaches 100%.
+            progress.set((1..100).contains(&percent).then_some(percent));
+        }
+    });
+    center().min_h(px(34.)).px_3().child(label(
+        move || match (slow.get(), progress.get()) {
+            (false, None) => "Loading x.com…".to_owned(),
+            (false, Some(p)) => format!("Loading x.com… {p}%"),
+            (true, None) => "X is still loading. You can wait or reload.".to_owned(),
+            (true, Some(p)) => format!("X is still loading · {p}%"),
+        },
+        14.,
+        MUTED,
+    ))
+}
+
 fn web_login(s: Store) -> View {
+    let browser = element_ref();
+    let reload = when(
+        move || s.web_state.get() == WebState::Ready,
+        move || {
+            row().flex_1().justify_end().child(
+                button("Reload sign-in", move || {
+                    dismiss_keyboard();
+                    // Always open the public login URL with a new GET. Never
+                    // resubmit a form or replay a verification redirect.
+                    browser.load(WebLoad::new(website::URL, vec![]).unwrap());
+                })
+                .disabled(move || s.web_busy.get())
+                .min_h(px(44.))
+                .px_2()
+                .justify_center()
+                .child(bold("Reload", 15.).text_color(BLUE)),
+            )
+        },
+    );
     let page = dynamic(move || match s.web_state.get() {
         WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
         WebState::Ready => {
+            let loading = signal(true);
+            // Honor the site's cache headers so a retry can reuse X's
+            // scripts. Sign-in data is cleared separately in site::login.
             let x = web_view(website::URL.to_owned())
+                .element_ref(&browser)
                 .flex_1()
-                .incognito(true)
                 .java_script_enabled(true)
                 .allow_navigation(["x.com"])
-                .on_load_start(move |e: &WebNavigation| {
-                    if !website::trusted(&e.url) {
-                        s.web_error("Sign-in must stay on https://x.com.");
-                    } else if e.url.split(['?', '#']).next() == Some("https://x.com/home") {
-                        s.web_continue(true);
-                    }
-                })
-                .on_load(move |e: &WebNavigation| {
+                .on_navigation_state_change(move |e: &WebNavigation| {
                     if !website::trusted(&e.url) {
                         s.web_error("Sign-in must stay on https://x.com.");
                         return;
                     }
-                    s.web_loading.set(false);
+                    loading.set(e.loading);
                     if e.url.split(['?', '#']).next() == Some("https://x.com/home") {
                         s.web_continue(true);
                     }
@@ -272,14 +316,7 @@ fn web_login(s: Store) -> View {
                 });
             view()
                 .flex_1()
-                .child(when(
-                    move || s.web_loading.get(),
-                    || {
-                        center()
-                            .h(px(34.))
-                            .child(label("Loading x.com…", 14., MUTED))
-                    },
-                ))
+                .child(when(move || loading.get(), move || web_progress(browser)))
                 .child(x)
                 .child(
                     row()
@@ -329,7 +366,7 @@ fn web_login(s: Store) -> View {
     });
     view()
         .flex_1()
-        .child(heading(s, "Sign in · x.com"))
+        .child(heading(s, "Sign in · x.com").child(reload))
         .child(page)
 }
 

@@ -935,3 +935,47 @@ fn normal_sign_in_needs_no_developer_setup_and_can_be_cancelled() -> Result<(), 
     assert!(network.requests().is_empty());
     Ok(())
 }
+
+#[test]
+fn slow_sign_in_stays_open_and_reload_keeps_the_original_deadline() -> Result<(), String> {
+    let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Loading x.com…")?;
+    app.wait(Duration::from_secs(9))?;
+    app.wait_for("X is still loading. You can wait or reload.")?;
+    app.wait(Duration::from_secs(40))?;
+    app.press("label:Reload sign-in")?;
+    app.press("Continue")?;
+    app.wait_for("Finish signing in on x.com first.")?;
+    app.wait(Duration::from_secs(552))?;
+    app.wait_for("Sign-in timed out. Start again.")?;
+    app.press("Try again")?;
+    app.wait_for("Loading x.com…")?;
+    app.press("label:Close")?;
+    app.wait_for("Explore offline")?;
+    assert!(network.requests().is_empty());
+    assert!(app.screen().opened_urls().is_empty());
+    Ok(())
+}
+
+#[test]
+fn cancelling_sign_in_from_preview_does_not_shorten_the_next_attempt() -> Result<(), String> {
+    let mut app = offline()?;
+    app.press("label:Account menu")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Loading x.com…")?;
+    app.wait(Duration::from_secs(120))?;
+    app.back()?;
+    app.wait_for(LEAD)?;
+    app.press("label:Account menu")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Loading x.com…")?;
+    // The first attempt's ten minutes have now elapsed.
+    app.wait(Duration::from_secs(490))?;
+    app.press("label:Reload sign-in")?;
+    app.back()?;
+    app.wait_for(LEAD)?;
+    assert!(app.screen().opened_urls().is_empty());
+    Ok(())
+}

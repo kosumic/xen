@@ -1,0 +1,602 @@
+use super::*;
+use crate::{
+    auth::CALLBACK,
+    site::login as website,
+    store::{Theme, WebState},
+};
+use nsh_base::input;
+use std::rc::Rc;
+
+fn option(title: impl Into<String>, icon_name: Icon, press: impl Fn() + 'static) -> View {
+    let title = title.into();
+    button(title.clone(), press)
+        .flex_row()
+        .items_center()
+        .px_5()
+        .min_h(px(55.))
+        .gap(px(18.))
+        .child(icon(icon_name, 23.))
+        .child(
+            label(title, 17., INK)
+                .font_weight(FontWeight::MEDIUM)
+                .flex_1(),
+        )
+}
+
+fn heading(s: Store, title: &'static str) -> View {
+    rule()
+        .flex_row()
+        .items_center()
+        .h(px(54.))
+        .px_3()
+        .gap(px(14.))
+        .child(
+            button("Close", move || s.close())
+                .w_10()
+                .h_10()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Back, 24.)),
+        )
+        .child(bold(title, 20.))
+}
+
+fn account(s: Store) -> View {
+    let live = s.live();
+    view().flex_1().child(
+        scroll()
+            .flex_1()
+            .child(posts::profile(s, &s.me.get(), false))
+            .child(option("Profile", Icon::User, move || s.profile(s.me.get())))
+            .child(option("Bookmarks", Icon::Bookmark, move || {
+                s.tab(Feed::Bookmarks)
+            }))
+            .child(option("Timeline settings", Icon::Sliders, move || {
+                s.panel.set(Some(Panel::Settings))
+            }))
+            .child(rule().my_2())
+            .child(if live {
+                option("Sign out", Icon::X, move || s.logout(false))
+            } else {
+                option("Sign in with X", Icon::X, move || s.web_login())
+            })
+            .child(
+                (!live)
+                    .then(|| option("Exit offline preview", Icon::Close, move || s.logout(false))),
+            ),
+    )
+}
+
+fn muted_words(s: Store) -> View {
+    let words = signal(s.prefs.with_untracked(|p| p.filters.words.clone()));
+    let field = input()
+        .test_id("muted")
+        .label("Muted words")
+        .value(words)
+        .on_change(move |text: &str| words.set(text.to_owned()))
+        .auto_capitalize(AutoCapitalize::None)
+        .placeholder("Add words or accounts")
+        .bg(SOFT)
+        .rounded(px(12.))
+        .h(px(50.))
+        .text_size(px(16.))
+        .placeholder_color(move || color(MUTED))
+        .text_color(INK)
+        .px_3();
+    let save = primary("Save", move || {
+        s.settings(|p| p.filters.words = words.get().trim().to_owned());
+        s.close();
+    });
+    let hint =
+        "Hide posts containing any of these words, phrases or @handles. Separate them with commas.";
+    view()
+        .p_5()
+        .gap(px(10.))
+        .child(bold("Muted words", 19.))
+        .child(label(hint, 15., MUTED).line_height(px(21.)))
+        .child(field)
+        .child(save.self_end())
+}
+
+fn settings(s: Store) -> View {
+    let reposts = option("Hide reposts", Icon::Repost, move || {
+        s.settings(|p| p.filters.hide_reposts = !p.filters.hide_reposts)
+    })
+    .child(when(
+        move || s.prefs.with(|p| p.filters.hide_reposts),
+        || Icon::Check.draw(20., BLUE, false),
+    ));
+    let hidden = dynamic(move || {
+        let count = s.prefs.with(|p| p.filters.hidden.len());
+        (count > 0).then(|| {
+            option(
+                format!("Restore hidden posts ({count})"),
+                Icon::Back,
+                move || {
+                    s.settings(|p| p.filters.hidden.clear());
+                    s.notify("Hidden posts restored");
+                },
+            )
+        })
+    });
+    let theme = dynamic(move || {
+        let (name, next) = match s.prefs.with(|p| p.theme) {
+            Theme::System => ("system", Theme::Dark),
+            Theme::Dark => ("dark", Theme::Light),
+            Theme::Light => ("light", Theme::System),
+        };
+        option(format!("Appearance · {name}"), Icon::Moon, move || {
+            s.settings(|p| p.theme = next)
+        })
+    });
+    let hint = if s.website() {
+        "Following and For you come from your X account. Xen hides promoted posts and common sponsorship disclosures on this device."
+    } else {
+        "Following shows your timeline in order. For you sorts the same posts by likes and reposts. Xen hides promoted posts and common sponsorship disclosures."
+    };
+    let options = scroll()
+        .flex_1()
+        .keyboard_taps(KeyboardTaps::Handled)
+        .child(muted_words(s))
+        .child(reposts)
+        .child(hidden)
+        .child(rule().my(px(10.)))
+        .child(theme)
+        .child(label(hint, 14., MUTED).line_height(px(20.)).p_5())
+        .child((!s.live()).then(|| option("Sign in with X", Icon::X, move || s.web_login())))
+        .child((!s.live()).then(|| {
+            option("Developer sign-in", Icon::Sliders, move || {
+                s.login(s.client_id(), false)
+            })
+        }));
+    view()
+        .flex_1()
+        .child(heading(s, "Timeline settings"))
+        .child(options)
+}
+
+fn setup(s: Store) -> View {
+    let client = signal(s.client_id());
+    let disabled = move || client.with(|id| id.trim().is_empty());
+    let field = input()
+        .test_id("client")
+        .label("OAuth 2.0 Client ID")
+        .auto_capitalize(AutoCapitalize::None)
+        .auto_correct(false)
+        .value(client)
+        .on_change(move |id: &str| client.set(id.to_owned()))
+        .on_submit(move |id: &str| {
+            dismiss_keyboard();
+            s.login(id.to_owned(), false);
+        })
+        .placeholder("OAuth 2.0 Client ID")
+        .border_1()
+        .border_color(LINE)
+        .rounded(px(8.))
+        .h(px(54.))
+        .px_3()
+        .text_size(px(16.))
+        .text_color(INK)
+        .placeholder_color(move || color(MUTED));
+    let authorize = primary("Continue to X", move || {
+        dismiss_keyboard();
+        s.login(client.get(), false);
+    })
+    .min_h(px(44.))
+    .disabled(disabled)
+    .opacity(move || if disabled() { 0.5 } else { 1.0_f32 });
+    let copy = button("Copy callback", move || s.copy(CALLBACK.into()))
+        .flex_row()
+        .items_center()
+        .gap(px(10.))
+        .min_h(px(38.))
+        .child(Icon::Link.draw(19., BLUE, false))
+        .child(label(CALLBACK, 16., BLUE));
+    let console = button("Open developer console", move || {
+        s.external("https://console.x.com/".into())
+    })
+    .child(label("Open developer console", 16., BLUE).font_weight(FontWeight::SEMIBOLD));
+    let guide = "Optional X API access for developers. Register Xen as a Native App with OAuth 2.0 and this callback URL.";
+    let hint = "Never enter a password, client secret or access token here. You sign in on X. X API usage may cost credits.";
+    let form = view()
+        .p_6()
+        .gap(px(18.))
+        .child(icon(Icon::X, 38.))
+        .child(bold("Set up X sign-in", 26.).font_weight(FontWeight::EXTRA_BOLD))
+        .child(label(guide, 16., MUTED).line_height(px(22.)))
+        .child(copy)
+        .child(console)
+        .child(field)
+        .child(authorize)
+        .child(label(hint, 14., MUTED).line_height(px(20.)));
+    view()
+        .flex_1()
+        .child(heading(s, "Developer sign-in"))
+        .child(
+            scroll()
+                .flex_1()
+                .keyboard_taps(KeyboardTaps::Handled)
+                .child(form),
+        )
+}
+
+fn login(s: Store) -> View {
+    let signing = move || {
+        let message = "After you authorize Xen, you’ll return here automatically.";
+        let content = view()
+            .p(px(28.))
+            .gap_4()
+            .child(icon(Icon::X, 36.))
+            .child(bold("Finish signing in on X", 26.).font_weight(FontWeight::EXTRA_BOLD))
+            .child(label(message, 16., MUTED).line_height(px(22.)))
+            .child(primary("Cancel", move || s.close()).min_h(px(44.)));
+        view().child(heading(s, "Sign in with X")).child(content)
+    };
+    view()
+        .flex_1()
+        .child(when(move || s.signing.get(), signing).otherwise(move || setup(s)))
+}
+
+fn web_login(s: Store) -> View {
+    let page = dynamic(move || match s.web_state.get() {
+        WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
+        WebState::Ready => {
+            let x = web_view(website::URL.to_owned())
+                .flex_1()
+                .incognito(true)
+                .java_script_enabled(true)
+                .allow_navigation(["x.com"])
+                .on_load_start(move |e: &WebNavigation| {
+                    if !website::trusted(&e.url) {
+                        s.web_error("Sign-in must stay on https://x.com.");
+                    } else if e.url.split(['?', '#']).next() == Some("https://x.com/home") {
+                        s.web_continue(true);
+                    }
+                })
+                .on_load(move |e: &WebNavigation| {
+                    if !website::trusted(&e.url) {
+                        s.web_error("Sign-in must stay on https://x.com.");
+                        return;
+                    }
+                    s.web_loading.set(false);
+                    if e.url.split(['?', '#']).next() == Some("https://x.com/home") {
+                        s.web_continue(true);
+                    }
+                })
+                .on_error(move |message: &str| {
+                    s.web_error(if message.contains("not granted") {
+                        "Only x.com is allowed here. Sign in with your X username instead of an external provider."
+                    } else {
+                        "Couldn’t load X sign-in. Check your connection and Android System WebView."
+                    });
+                });
+            view()
+                .flex_1()
+                .child(when(
+                    move || s.web_loading.get(),
+                    || {
+                        center()
+                            .h(px(34.))
+                            .child(label("Loading x.com…", 14., MUTED))
+                    },
+                ))
+                .child(x)
+                .child(
+                    row()
+                        .border_t(px(0.6))
+                        .border_color(LINE)
+                        .px_4()
+                        .py_2()
+                        .gap_3()
+                        .child(
+                            label(
+                                "Xen saves your session on this device. X may limit access.",
+                                13.,
+                                MUTED,
+                            )
+                            .line_height(px(17.))
+                            .flex_1(),
+                        )
+                        .child(
+                            primary("Continue", move || s.web_continue(false))
+                                .disabled(move || s.web_busy.get())
+                                .min_h(px(42.)),
+                        ),
+                )
+        }
+        WebState::Verifying => center()
+            .flex_1()
+            .gap_4()
+            .child(icon(Icon::X, 36.))
+            .child(bold("Checking your account…", 19.))
+            .child(primary("Cancel", move || s.close())),
+        WebState::Failed(message) => view()
+            .flex_1()
+            .p_6()
+            .gap_4()
+            .child(bold("Couldn’t connect to X", 24.))
+            .child(label(message, 16., MUTED).line_height(px(23.)))
+            .child(
+                primary("Try again", move || s.web_login())
+                    .self_start()
+                    .min_h(px(44.)),
+            )
+            .child(
+                button("Cancel", move || s.close())
+                    .py_3()
+                    .child(bold("Cancel", 16.)),
+            ),
+    });
+    view()
+        .flex_1()
+        .child(heading(s, "Sign in · x.com"))
+        .child(page)
+}
+
+fn compose(s: Store) -> View {
+    let draft = s.draft;
+    let selected = s.selected.get();
+    let quote = draft.quote.get();
+    let reply = selected.is_some() && !quote;
+    let placeholder = if quote {
+        "Add a comment"
+    } else if reply {
+        "Post your reply"
+    } else {
+        "What’s happening?"
+    };
+    let name_line = if s.live() {
+        format!("Posting as @{}", s.me.get().username)
+    } else {
+        "Offline · Only visible on this device".into()
+    };
+    view()
+        .flex_1()
+        .child(
+            row()
+                .justify_between()
+                .h(px(56.))
+                .px_4()
+                .child(
+                    button("Cancel", move || s.cancel_compose())
+                        .disabled(draft.sending)
+                        .py_2()
+                        .pr_3()
+                        .child(icon(Icon::Close, 24.)),
+                )
+                .child(dynamic(move || {
+                    let title = if draft.sending.get() {
+                        "Sending…"
+                    } else if reply {
+                        "Reply"
+                    } else {
+                        "Post"
+                    };
+                    primary(title, move || s.publish())
+                        .disabled(move || !draft.valid())
+                        .opacity(move || if draft.valid() { 1. } else { 0.5_f32 })
+                })),
+        )
+        .child(selected.map(|post| {
+            view()
+                .px_4()
+                .gap_2()
+                .py_3()
+                .child(name(&post.author, 15.5))
+                .child(
+                    label(post.text.clone(), 16., INK)
+                        .line_height(px(21.))
+                        .number_of_lines(3),
+                )
+                .child(
+                    label(if quote { "Quoting " } else { "Replying to " }, 15., MUTED)
+                        .child(text(format!("@{}", post.author.username)).text_color(BLUE)),
+                )
+        }))
+        .child(
+            view()
+                .flex_row()
+                .gap_3()
+                .p_4()
+                .flex_1()
+                .min_h_0()
+                .child(avatar(&s.me.get(), 42.))
+                .child(
+                    input()
+                        .test_id("draft")
+                        .label(placeholder)
+                        .auto_focus(true)
+                        .multiline(true)
+                        .value(draft.text)
+                        .disabled(draft.sending)
+                        .on_change(move |v: &str| draft.text.set(v.to_owned()))
+                        .placeholder(placeholder)
+                        .pt(px(6.))
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .text_color(INK)
+                        .flex_1()
+                        .placeholder_color(move || color(MUTED)),
+                ),
+        )
+        .child(dynamic(move || {
+            let photos = draft.photos.get();
+            (!photos.is_empty()).then(|| {
+                row()
+                    .px_4()
+                    .pb_3()
+                    .gap(px(6.))
+                    .children(photos.into_iter().enumerate().map(|(index, item)| {
+                        view()
+                            .flex_1()
+                            .max_w(px(116.))
+                            .h(px(86.))
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .bg(SOFT)
+                            .child(
+                                image(media::source(&item.url))
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(ResizeMode::Cover),
+                            )
+                            .child(
+                                button(format!("Remove photo {}", index + 1), move || {
+                                    draft.photos.update(|items| {
+                                        if index < items.len() {
+                                            items.remove(index);
+                                        }
+                                    });
+                                })
+                                .absolute()
+                                .items_center()
+                                .justify_center()
+                                .disabled(draft.sending)
+                                .right(px(5.))
+                                .top(px(5.))
+                                .bg(BLACK.opacity(0.75))
+                                .rounded_full()
+                                .w(px(27.))
+                                .h(px(27.))
+                                .child(Icon::Close.draw(16., WHITE, false)),
+                            )
+                    }))
+            })
+        }))
+        .child(
+            row()
+                .justify_between()
+                .border_t(px(0.6))
+                .border_color(LINE)
+                .px_3()
+                .h(px(52.))
+                .gap(px(10.))
+                .child((!s.website()).then(|| {
+                    button("Add photos", move || s.pick())
+                        .items_center()
+                        .justify_center()
+                        .w(px(42.))
+                        .h(px(44.))
+                        .disabled(move || {
+                            draft.sending.get()
+                                || draft.picking.get()
+                                || draft.photos.with(Vec::len) >= 4
+                        })
+                        .opacity(move || {
+                            if draft.photos.with(Vec::len) >= 4 {
+                                0.4
+                            } else {
+                                1.0_f32
+                            }
+                        })
+                        .child(Icon::Photo.draw(23., BLUE, false))
+                }))
+                .child(
+                    label(name_line, 14., BLUE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_shrink_1(),
+                )
+                .child(
+                    label(move || draft.remaining().to_string(), 14., MUTED)
+                        .text_color(move || if draft.remaining() < 0 { RED } else { MUTED }),
+                ),
+        )
+}
+
+fn menu(s: Store, post: Rc<Post>) -> View {
+    let repost = post.clone();
+    let quote = post.clone();
+    let copy = post.clone();
+    let original = post.clone();
+    let hide = post.clone();
+    let live = s.live();
+    view()
+        .pb_3()
+        .child(
+            view()
+                .self_center()
+                .my_3()
+                .w(px(38.))
+                .h_1()
+                .bg(LINE)
+                .rounded_full(),
+        )
+        .child(option(
+            if post.reposted {
+                "Undo repost"
+            } else {
+                "Repost"
+            },
+            Icon::Repost,
+            move || {
+                s.close();
+                s.toggle(repost.clone(), Action::Repost);
+            },
+        ))
+        .child(option("Quote", Icon::Reply, move || {
+            s.compose(Some(quote.clone()), true)
+        }))
+        .child(option(
+            if live { "Copy post link" } else { "Copy text" },
+            Icon::Link,
+            move || {
+                s.close();
+                s.copy(if live { copy.url() } else { copy.text.clone() });
+            },
+        ))
+        .child(live.then(|| {
+            option("Open on X", Icon::X, move || {
+                s.close();
+                s.external(original.url());
+            })
+        }))
+        .child(option("Hide this post", Icon::Close, move || s.hide(&hide)))
+        .child(option(
+            format!("Mute @{}", post.author.username),
+            Icon::Mute,
+            move || s.mute(&post),
+        ))
+        .child(option("Cancel", Icon::Close, move || s.close()))
+}
+
+pub fn show(s: Store, panel: Panel) -> View {
+    let overlay = view().absolute().top_0().bottom_0().left_0().right_0();
+    let sheet = view()
+        .bg(BG)
+        .pb(move || px(safe_area().bottom.0.max(keyboard_height().0)));
+    if panel == Panel::Viewer {
+        return overlay.child(s.selected.get().map(|post| media::viewer(s, post)));
+    }
+    if matches!(panel, Panel::Account | Panel::Menu) {
+        let backdrop = button("Dismiss", move || s.close())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .bg(BLACK.opacity(0.46));
+        let overlay = overlay.child(backdrop);
+        if panel == Panel::Menu {
+            return overlay.justify_end().child(
+                sheet
+                    .rounded_t(px(20.))
+                    .child(s.selected.get().map(|post| menu(s, post))),
+            );
+        }
+        return overlay.child(
+            sheet
+                .pt_safe_area()
+                .w(relative(0.82))
+                .h_full()
+                .child(account(s)),
+        );
+    }
+    let page = match panel {
+        Panel::Settings => settings(s),
+        Panel::Login => login(s),
+        Panel::WebLogin => web_login(s),
+        Panel::Compose => compose(s),
+        _ => unreachable!(),
+    };
+    overlay.child(sheet.flex_1().pt_safe_area().child(page))
+}

@@ -1,0 +1,725 @@
+//! All responses are synthetic. This host-only harness never needs an X account.
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use nsh_core::platform::{HttpBody, HttpCache, Idiom, Os};
+use nsh_engine::{Clock, EngineConfig, Environment, Points, Root, Size};
+use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute};
+use serde_json::{Value, json};
+
+use super::{Session, decode, login};
+use crate::model::Feed;
+
+pub(super) fn sign_in_fixture() -> String {
+    "auth_token=local-only-grant; ct0=fixture-csrf; unrelated=private-sample".to_owned()
+}
+
+fn user() -> Value {
+    json!({"rest_id":"123","core":{"screen_name":"lee","name":"Lee"},
+        "avatar":{"image_url":"https://pbs.twimg.com/profile_images/a_normal.jpg"},
+        "legacy":{"friends_count":43,"followers_count":99}})
+}
+
+fn tweet(id: &str, text: &str) -> Value {
+    json!({"rest_id":id, "core":{"user_results":{"result":user()}},
+        "legacy":{"full_text":text, "created_at":"Wed Oct 10 20:19:24 +0000 2018","favorite_count":7}})
+}
+
+fn item(tweet: Value) -> Value {
+    json!({"entryId":format!("tweet-{}",tweet["rest_id"]),"content":{
+        "entryType":"TimelineTimelineItem","itemContent":{"itemType":"TimelineTweet",
+        "tweet_results":{"result":tweet}}}})
+}
+
+fn timeline(entries: Value) -> Value {
+    json!({"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":entries}]}}})
+}
+
+fn route(method: &str, status: u16, body: &str) -> (String, StubRoute) {
+    let mut response = StubResponse::default();
+    response.status = status;
+    response.body = body.as_bytes().to_vec();
+    (method.to_string(), response.into())
+}
+
+type App = (Headless, Arc<StubNetwork>, Arc<MemoryStorage>);
+
+fn sign_in(
+    status: u16,
+    viewer: Value,
+    mut routes: Vec<(String, StubRoute)>,
+) -> Result<App, String> {
+    let base = "https://x.com/i/api/graphql";
+    let asset = "https://abs.twimg.com/responsive-web/client-web/main.demo.js";
+    let script = [
+        "Viewer", "HomeLatestTimeline", "HomeTimeline", "Bookmarks", "FavoriteTweet",
+        "CreateTweet", "SearchTimeline", "NotificationsTimeline", "TweetDetail"
+    ]
+        .iter()
+        .map(|name| {
+            let ty = if matches!(*name, "FavoriteTweet" | "CreateTweet") {
+                "mutation"
+            } else {
+                "query"
+            };
+            format!(
+                r#"{{queryId:"sample_{name}",operationName:"{name}",operationType:"{ty}",metadata:{{featureSwitches:["sample_flag"],fieldToggles:[]}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    routes.extend([
+        route(
+            "GET https://x.com/home",
+            200,
+            &format!(r#"<script src="{asset}"></script>"#),
+        ),
+        route(&format!("GET {asset}"), 200, &script),
+        route(
+            &format!("GET {base}/sample_Viewer/Viewer*"),
+            status,
+            &viewer.to_string(),
+        ),
+    ]);
+    start(routes)
+}
+
+fn start(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let network = Arc::new(StubNetwork::new(routes).with_clock(clock.clone()));
+    let storage = MemoryStorage::new([]);
+    let mut config = EngineConfig::new(Root::of::<crate::App>().url_schemes(["dev.kosumi.xen"]));
+    config.environment = Environment {
+        os: Os::Android,
+        idiom: Idiom::Phone,
+        ..Default::default()
+    };
+    config.viewport = Size::new(Points(410.), Points(890.));
+    config.storage = Some(storage.clone());
+    config.network = Some(network.clone());
+    config.clock = clock;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Continue")?;
+    app.press("Continue")?;
+    Ok((app, network, storage))
+}
+
+const HOME: &str = "POST https://x.com/i/api/graphql/sample_HomeLatestTimeline/HomeLatestTimeline";
+const FOR_YOU: &str = "POST https://x.com/i/api/graphql/sample_HomeTimeline/HomeTimeline";
+fn viewer() -> Value {
+    json!({"data":{"viewer":{"user_results":{"result":user()}}}})
+}
+
+fn feed(post: Value) -> String {
+    json!({"data":timeline(json!([item(post)]))}).to_string()
+}
+
+#[test]
+fn account_sign_in_uses_native_timelines_and_keeps_session_on_device() -> Result<(), String> {
+    let (mut app, network, storage) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("1", "From the people I follow"))),
+            route(FOR_YOU, 200, &feed(tweet("2", "Recommended on X"))),
+        ],
+    )?;
+    app.wait_for("From the people I follow")?;
+    app.press("For you")?;
+    app.wait_for("Recommended on X")?;
+    assert!(!app.screen().texts().contains(&"From the people I follow"));
+    app.press("Following")?;
+    app.wait_for("From the people I follow")?;
+    app.press("label:Account menu")?;
+    app.wait_for("@lee")?;
+    app.press("Sign out")?;
+    app.wait_for("Explore offline")?;
+    assert!(app.screen().opened_urls().is_empty());
+    assert!(!app.screen().texts().contains(&"From the people I follow"));
+    let prefs = serde_json::to_string(&storage.entries()).unwrap();
+    for private in [
+        "local-only-grant",
+        "fixture-csrf",
+        "From the people",
+        "Recommended on X",
+    ] {
+        assert!(!prefs.contains(private));
+    }
+    let requests = network.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
+    );
+    for request in requests {
+        assert!(!request.url.contains("local-only-grant"));
+        assert!(!request.url.contains("fixture-csrf"));
+        assert!(!request.url.contains("api.x.com"));
+        assert!(!request.follow_redirects);
+        assert_eq!(request.cache, HttpCache::NoStore);
+        let header = |key: &str| {
+            request
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str())
+        };
+        assert!(header("authorization").is_none());
+        if request.url.starts_with("https://x.com/") {
+            assert_eq!(
+                header("Cookie"),
+                Some("auth_token=local-only-grant; ct0=fixture-csrf")
+            );
+            assert_eq!(header("x-csrf-token"), Some("fixture-csrf"));
+        } else {
+            assert!(request.url.starts_with("https://abs.twimg.com/"));
+            assert!(header("cookie").is_none() && header("x-csrf-token").is_none());
+        }
+        if let HttpBody::Bytes(body) = &request.body
+            && !body.is_empty()
+        {
+            let body: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(body["variables"]["includePromotedContent"], false);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), String> {
+    for (status, data) in [
+        (403, json!({"message":"secret-response"})),
+        (
+            200,
+            json!({"errors":[{"code":326,"message":"secret-response"}]}),
+        ),
+        (200, json!({"data":{"viewer":null}})),
+        (302, json!({})),
+        (429, json!({})),
+    ] {
+        let (mut app, network, _) = sign_in(status, data, vec![])?;
+        app.wait_for("Couldn’t connect to X")?;
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("secret-response"))
+        );
+        app.press("Cancel")?;
+        app.wait_for("Explore offline")?;
+        assert_eq!(network.requests().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn expired_website_session_returns_to_sign_in_without_oauth_or_preview() -> Result<(), String> {
+    let (mut app, network, _) = sign_in(200, viewer(), vec![route(HOME, 401, "{}")])?;
+    app.wait_for("Session expired. Sign in again.")?;
+    app.wait_for("Sign in with X")?;
+    assert!(app.screen().opened_urls().is_empty());
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|r| !r.url.contains("api.x.com"))
+    );
+    Ok(())
+}
+
+#[test]
+fn blocked_action_rolls_back_without_repeating_or_disclosing_response_text() -> Result<(), String> {
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("1", "Quiet morning"))),
+            route(
+                "POST https://x.com/i/api/graphql/sample_FavoriteTweet/FavoriteTweet",
+                200,
+                r#"{"errors":[{"code":326,"message":"secret-response"}]}"#,
+            ),
+        ],
+    )?;
+    app.wait_for("Quiet morning")?;
+    app.press("label:Like")?;
+    app.wait_for("X didn’t allow this request from Xen. Check for verification prompts on x.com.")?;
+    app.wait_for("label:Like")?;
+    assert!(app.screen().texts().contains(&"7"));
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/FavoriteTweet"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_page_of_ads_cannot_leak_through_quotes_reposts_or_modules() {
+    let mut ad = tweet("1", "Buy something");
+    ad["legacy"]["paid_partnership"] = json!(true);
+    let mut quote = tweet("2", "Quote");
+    quote["quoted_status_result"] = json!({"result":ad});
+    let mut repost = tweet("3", "Repost");
+    repost["legacy"]["retweeted_status_result"] = json!({"result":quote});
+    let mut placement = item(tweet("4", "Undisclosed placement"));
+    placement["content"]["itemContent"]["promotedMetadata"] = json!({});
+    let mut label = item(tweet("5", "Another placement"));
+    label["entryId"] = json!("promoted-tweet-5");
+    let mut note = tweet("6", "A long note");
+    note["note_tweet"]["note_tweet_results"]["result"]["text"] = json!("Limited time #sponsored");
+    let module = json!({"entryId":"module","content":{"items":[
+        {"item":placement["content"]},
+        {"item":item(tweet("7","An adventure"))["content"]}
+    ]}});
+    let data = timeline(
+        json!([item(ad),item(quote),item(repost),placement,label,item(note),
+        module,item(tweet("7","An adventure")), {"content":{"cursorType":"Bottom","value":"page2"}}]),
+    );
+    let page = decode::timeline(&data, &Feed::Home).unwrap();
+    assert_eq!(page.posts.len(), 1);
+    assert_eq!(page.posts[0].text, "An adventure");
+    assert_eq!(page.next.as_deref(), Some("page2"));
+}
+
+#[test]
+fn sponsored_wrappers_do_not_reveal_promotions_or_hide_nearby_organic_posts() {
+    let mut quote = tweet("10", "Quoted a paid post");
+    quote["quoted_status_result"] = json!({
+        "paid_partnership": {"is_paid_partnership_label":true},
+        "result": tweet("11", "Quoted campaign")
+    });
+    let mut repost = tweet("12", "Shared an ad");
+    repost["legacy"]["retweeted_status_result"] = json!({
+        "promoted_metadata":{},
+        "result":tweet("13", "Campaign")
+    });
+    let mut placement = item(tweet("14", "Featured"));
+    placement["content"]["itemContent"]["tweet_results"]["promotedMetadata"] = json!({});
+    let mut normal = tweet("15", "My favorite sponge #sponge");
+    normal["paid_partnership"] = json!({"is_paid_partnership_label":false});
+    let page = decode::timeline(
+        &timeline(json!([
+            item(quote),
+            item(repost),
+            placement,
+            item(normal),
+            item(tweet("16", "Sponsored post: Take a look")),
+            item(tweet("17", "Buy one today #sponcon")),
+            item(tweet("18", "#Sponsored_Content")),
+            item(tweet("19", "Paid advertisement: New product"))
+        ])),
+        &Feed::ForYou,
+    )
+    .unwrap();
+    assert_eq!(page.posts.len(), 1);
+    assert_eq!(page.posts[0].text, "My favorite sponge #sponge");
+}
+
+#[test]
+fn native_posts_keep_repost_context_long_text_media_and_engagement() {
+    let mut post = tweet("1", "Short");
+    post["note_tweet"]["note_tweet_results"]["result"] = json!({
+        "text":"Longer &amp; complete https://t.co/clip"});
+    post["legacy"]["extended_entities"]["media"] = json!([{
+        "type":"video","media_url_https":"https://pbs.twimg.com/media/cover.jpg",
+        "url":"https://t.co/clip","ext_alt_text":"A clip","original_info":{"width":1280,"height":720},
+        "video_info":{"duration_millis":5000,"variants":[
+            {"content_type":"video/mp4","bitrate":44,"url":"https://video.twimg.com/low.mp4"},
+            {"content_type":"video/mp4","bitrate":99,"url":"https://video.twimg.com/high.mp4"}
+        ]}
+    }]);
+    post["legacy"]["bookmarked"] = json!(true);
+    post["legacy"]["favorited"] = json!(true);
+    post["views"]["count"] = json!("897");
+    let mut repost = tweet("2", "RT");
+    repost["legacy"]["retweeted_status_result"] = json!({"result":post});
+    let result =
+        decode::post(&json!({"__typename":"TweetWithVisibilityResults","tweet":repost})).unwrap();
+    assert_eq!(result.text, "Longer & complete");
+    assert_eq!(
+        result.media[0].video.as_deref(),
+        Some("https://video.twimg.com/high.mp4")
+    );
+    assert_eq!(result.media[0].alt, "A clip");
+    assert_eq!(result.views, 897);
+    assert_eq!(result.repost_by.unwrap().username, "lee");
+    assert_eq!(result.created, 1_539_202_764_000);
+    assert!(result.saved && result.liked);
+}
+
+#[test]
+fn only_a_complete_unambiguous_x_session_can_start_verification() {
+    assert!(login::trusted("https://x.com/i/flow/login"));
+    for url in [
+        "https://x.com.evil.test/",
+        "http://x.com/",
+        "https://user@x.com/",
+        "https://x.com:8443/",
+        "https://x.com@elsewhere.test/",
+        "file:///tmp/",
+    ] {
+        assert!(!login::trusted(url));
+    }
+    for header in [
+        "",
+        "ct0=only",
+        "auth_token=only",
+        "other_auth_token=t; ct0=c",
+        "auth_token=one; auth_token=two; ct0=c",
+        "auth_token=t; ct0=a\r\nforged:value",
+    ] {
+        assert!(!matches!(Session::from_sign_in(header), Ok(Some(_))));
+    }
+}
+
+#[test]
+fn cancel_during_network_verification_stops_account_access() -> Result<(), String> {
+    let mut response = StubResponse::default();
+    response.status = 200;
+    response.body =
+        br#"<script src="https://abs.twimg.com/responsive-web/client-web/main.demo.js"></script>"#
+            .to_vec();
+    response.delay = Duration::from_secs(2);
+    let (mut app, network, storage) =
+        start(vec![("GET https://x.com/home".into(), response.into())])?;
+    app.wait_for("Checking your account…")?;
+    app.press("Cancel")?;
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Explore offline")?;
+    assert_eq!(network.requests().len(), 1);
+    assert!(
+        !storage
+            .entries()
+            .values()
+            .any(|s| s.contains("local-only-grant"))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unrecognized_website_or_external_script_never_gets_a_followup_request() -> Result<(), String>
+{
+    for html in [
+        "<html><h1>Verify your account</h1></html>",
+        r#"<script src="http://abs.twimg.com/responsive-web/client-web/main.demo.js"></script>"#,
+        r#"<script src="https://abs.twimg.com.example.org/responsive-web/client-web/main.demo.js"></script>"#,
+        r#"<script src="https://abs.twimg.com/responsive-web/client-web/main.ok.js?redirect=evil"></script>"#,
+        r#"<script src="https://x.com/home"></script>"#,
+    ] {
+        let (mut app, network, _) = start(vec![route("GET https://x.com/home", 200, html)])?;
+        app.wait_for("Couldn’t connect to X")?;
+        assert_eq!(network.requests().len(), 1);
+        assert!(app.screen().opened_urls().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hidden_post_does_not_block_access_to_the_next_page() -> Result<(), String> {
+    let page = StubRoute::Handler(Arc::new(|request, reply| {
+        let HttpBody::Bytes(bytes) = &request.body else {
+            panic!("Expected a timeline request")
+        };
+        let body: Value = serde_json::from_slice(bytes).unwrap();
+        let result = match body["variables"]["cursor"].as_str() {
+            None => timeline(json!([
+                item(tweet("44","Paid offer #ad")),
+                {"content":{"cursorType":"Bottom","value":"older"}}
+            ])),
+            Some("older") => timeline(json!([item(tweet(
+                "45",
+                "An organic post on the next page"
+            ))])),
+            _ => panic!("unexpected cursor"),
+        };
+        let mut response = StubResponse::default();
+        response.status = 200;
+        response.body = json!({"data":result}).to_string().into_bytes();
+        reply.send(response);
+    }));
+    let (mut app, network, _) = sign_in(200, viewer(), vec![(HOME.into(), page)])?;
+    app.wait_for("Load more")?;
+    assert!(!app.screen().texts().contains(&"Paid offer #ad"));
+    app.press("Load more")?;
+    app.wait_for("An organic post on the next page")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn website_tabs_search_and_chat_do_not_request_developer_access() -> Result<(), String> {
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("101", "Weekly notes"))),
+            route(
+                "GET https://x.com/i/api/graphql/sample_SearchTimeline/SearchTimeline*",
+                200,
+                &feed(tweet("102", "Search hit")),
+            ),
+            route(
+                "GET https://x.com/i/api/graphql/sample_Bookmarks/Bookmarks*",
+                200,
+                &feed(tweet("103", "Saved notes")),
+            ),
+            route(
+                "GET https://x.com/i/api/graphql/sample_NotificationsTimeline/NotificationsTimeline*",
+                200,
+                &feed(tweet("104", "A mention")),
+            ),
+        ],
+    )?;
+    app.wait_for("Weekly notes")?;
+    app.press("label:Search")?;
+    app.type_text("id:search", "notes & news")?;
+    app.submit("id:search")?;
+    app.wait_for("Search hit")?;
+    app.press("label:Bookmarks")?;
+    app.wait_for("Saved notes")?;
+    app.press("label:Notifications")?;
+    app.wait_for("A mention")?;
+    app.press("label:Messages")?;
+    app.wait_for("Open X Chat")?;
+    assert!(app.screen().opened_urls().is_empty());
+    assert!(!app.screen().texts().contains(&"Connect inbox"));
+    app.press("Open X Chat")?;
+    assert_eq!(
+        app.screen().opened_urls().last().map(|s| s.as_str()),
+        Some("https://x.com/i/chat")
+    );
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|r| !r.url.contains("api.x.com"))
+    );
+    Ok(())
+}
+
+#[test]
+fn website_composer_requires_confirmation_before_adding_a_post() -> Result<(), String> {
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("100", "A quiet morning"))),
+            route(
+                "POST https://x.com/i/api/graphql/sample_CreateTweet/CreateTweet",
+                200,
+                r#"{"data":{"create_tweet":{"tweet_results":{"result":{"rest_id":"109"}}}}}"#,
+            ),
+        ],
+    )?;
+    app.wait_for("A quiet morning")?;
+    app.press("label:Compose")?;
+    app.type_text("id:draft", "Testing a text post")?;
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|r| !r.url.ends_with("/CreateTweet"))
+    );
+    app.press("Post")?;
+    app.wait_for("Post sent")?;
+    app.wait_for("Testing a text post")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/CreateTweet"))
+            .count(),
+        1
+    );
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|r| !r.url.starts_with("https://api.x.com"))
+    );
+    Ok(())
+}
+
+#[test]
+fn server_cookie_changes_are_origin_scoped_and_expiry_ends_the_session() -> Result<(), String> {
+    let mut first = StubResponse::default();
+    first.status = 200;
+    first.body = feed(tweet("11", "Signed in")).into_bytes();
+    first.headers = [
+        "ct0=fresh-csrf; Path=/; Secure; Domain=.x.com",
+        "ct0=untrusted; Path=/; Secure; Domain=elsewhere.test",
+        "auth_token=rotated; Path=/; Secure; HttpOnly",
+        "auth_token=restricted; Path=/settings; Secure; HttpOnly",
+        "other=private; Path=/; Secure",
+    ]
+    .into_iter()
+    .map(|line| ("Set-Cookie".into(), line.into()))
+    .collect();
+    let mut expired = StubResponse::default();
+    expired.status = 200;
+    expired.body = feed(tweet("12", "Should not be displayed")).into_bytes();
+    expired.headers = vec![(
+        "set-cookie".to_owned(),
+        "auth_token=; Max-Age=0; Path=/; Secure".into(),
+    )];
+    let (mut app, network, storage) = sign_in(
+        200,
+        viewer(),
+        vec![
+            (HOME.into(), first.into()),
+            (FOR_YOU.into(), expired.into()),
+        ],
+    )?;
+    app.wait_for("Signed in")?;
+    app.press("For you")?;
+    app.wait_for("Session expired. Sign in again.")?;
+    app.wait_for("Explore offline")?;
+    assert!(!app.screen().texts().contains(&"Should not be displayed"));
+    let after = network
+        .requests()
+        .into_iter()
+        .find(|req| req.url.ends_with("/HomeTimeline"))
+        .unwrap();
+    assert!(after.headers.iter().any(
+        |(k, v)| k.eq_ignore_ascii_case("Cookie") && v == "auth_token=rotated; ct0=fresh-csrf"
+    ));
+    assert!(
+        after
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-csrf-token") && v == "fresh-csrf")
+    );
+    assert!(
+        !storage
+            .entries()
+            .values()
+            .any(|v| v.contains("fresh-csrf") || v.contains("rotated"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_response_after_sign_out_cannot_restore_an_account_or_show_its_posts() -> Result<(), String> {
+    let mut late = StubResponse::default();
+    late.status = 200;
+    late.body = feed(tweet("1", "Late account data")).into_bytes();
+    late.headers = vec![(
+        "set-cookie".to_owned(),
+        "auth_token=newer; Secure; HttpOnly; Path=/".to_owned(),
+    )];
+    late.delay = Duration::from_secs(3);
+    let (mut app, network, _) = sign_in(200, viewer(), vec![(HOME.into(), late.into())])?;
+    app.wait_for("Following")?;
+    app.press("label:Account menu")?;
+    app.press("Sign out")?;
+    app.wait_for("Explore offline")?;
+    app.wait(Duration::from_secs(4))?;
+    app.wait_for("Sign in with X")?;
+    assert!(
+        network
+            .requests()
+            .iter()
+            .any(|req| req.url.ends_with("/HomeLatestTimeline"))
+    );
+    assert!(!app.screen().texts().contains(&"Late account data"));
+    Ok(())
+}
+
+#[test]
+fn retry_waits_for_the_interval_x_provided() -> Result<(), String> {
+    let mut limited = StubResponse::default();
+    limited.status = 429;
+    limited.headers = vec![("Retry-After".into(), "60".into())];
+    let (mut app, network, _) = sign_in(200, viewer(), vec![(HOME.into(), limited.into())])?;
+    let attempts = || {
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count()
+    };
+    app.wait_for("X rate limit reached. Try again later.")?;
+    app.press("Try again")?;
+    app.wait_for("X rate limit reached. Try again later.")?;
+    assert_eq!(attempts(), 1);
+    app.wait(Duration::from_secs(61))?;
+    app.press("Try again")?;
+    app.wait_for("X rate limit reached. Try again later.")?;
+    assert_eq!(attempts(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_expired_account_is_removed_even_after_the_reader_changes_tabs() -> Result<(), String> {
+    let mut late = StubResponse::default();
+    late.status = 200;
+    late.body = feed(tweet("1", "Late account data")).into_bytes();
+    late.headers = vec![(
+        "set-cookie".to_owned(),
+        "auth_token=; Max-Age=0; Path=/; Secure; HttpOnly".to_owned(),
+    )];
+    late.delay = Duration::from_secs(3);
+    let (mut app, _, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            (HOME.into(), late.into()),
+            route(FOR_YOU, 200, &feed(tweet("2", "Other tab"))),
+        ],
+    )?;
+    app.wait_for("Following")?;
+    app.press("For you")?;
+    app.wait_for("Other tab")?;
+    app.wait(Duration::from_secs(4))?;
+    app.wait_for("Explore offline")?;
+    assert!(!app.screen().texts().contains(&"Late account data"));
+    assert!(!app.screen().texts().contains(&"Other tab"));
+    Ok(())
+}
+
+#[test]
+fn a_renewed_cookie_is_never_sent_after_its_server_deadline() -> Result<(), String> {
+    let mut first = StubResponse::default();
+    first.status = 200;
+    first.body = feed(tweet("1", "Temporary session")).into_bytes();
+    first.headers = vec![(
+        "Set-Cookie".into(),
+        "ct0=short-lived; Max-Age=60; Path=/; Secure".into(),
+    )];
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            (HOME.into(), first.into()),
+            route(FOR_YOU, 200, &feed(tweet("2", "After the deadline"))),
+        ],
+    )?;
+    app.wait_for("Temporary session")?;
+    app.wait(Duration::from_secs(61))?;
+    app.press("For you")?;
+    app.wait_for("Explore offline")?;
+    assert!(
+        !network
+            .requests()
+            .iter()
+            .any(|req| req.url.ends_with("/HomeTimeline"))
+    );
+    Ok(())
+}

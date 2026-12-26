@@ -15,7 +15,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use zeroize::Zeroize;
 
 use crate::{
@@ -23,6 +23,17 @@ use crate::{
     model::User,
 };
 use operations::Catalog;
+
+/// Coarse progress only. No URLs, request headers or response text reach the UI.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Verification {
+    Closing,
+    Home,
+    Download,
+    Reading,
+    Viewer,
+    Saving,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -50,6 +61,8 @@ pub struct Session {
     retry_after: Cell<i64>,
     #[serde(skip)]
     revoked: Cell<bool>,
+    #[serde(skip)]
+    cancelled: Notify,
     #[serde(skip)]
     catalog: Mutex<Option<Catalog>>,
 }
@@ -95,15 +108,16 @@ impl Session {
                 saved: Cell::new(0),
                 retry_after: Cell::new(0),
                 revoked: Cell::new(false),
+                cancelled: Notify::new(),
                 catalog: Mutex::new(None),
             }),
             _ => None,
         })
     }
 
-    pub async fn verify(self: Rc<Self>) -> Result<Account> {
+    pub async fn verify(self: Rc<Self>, report: impl Fn(Verification)) -> Result<Account> {
         let data = self
-            .query("Viewer", json!({"withCommunitiesMemberships":true}))
+            .query_with_progress("Viewer", json!({"withCommunitiesMemberships":true}), &report)
             .await
             .map_err(|error| match error {
                 Error::Expired => Error::from("X didn’t authorize this session for Xen. A website login alone may not grant access."),
@@ -119,6 +133,7 @@ impl Session {
 
     pub fn revoke(&self) {
         self.revoked.set(true);
+        self.cancelled.notify_waiters();
         self.token.borrow_mut().zeroize();
         self.csrf.borrow_mut().zeroize();
     }

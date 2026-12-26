@@ -1,5 +1,8 @@
 use super::{Panel, Store};
-use crate::{http::Error, site::login};
+use crate::{
+    http::Error,
+    site::{Session, Verification, login},
+};
 use nsh_core::prelude::{dismiss_keyboard, set_timeout};
 use std::{rc::Rc, time::Duration};
 
@@ -8,8 +11,35 @@ pub enum WebState {
     #[default]
     Opening,
     Ready,
-    Verifying,
+    Verifying(Verification),
+    RetryCheck(String),
     Failed(String),
+}
+
+impl Verification {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Closing => "Closing the sign-in page…",
+            Self::Home => "Loading your X home page…",
+            Self::Download => "Downloading X’s website files…",
+            Self::Reading => "Reading X’s website settings…",
+            Self::Viewer => "Confirming your profile with X…",
+            Self::Saving => "Saving your account on this device…",
+        }
+    }
+
+    fn interruption(self, error: &Error) -> String {
+        let action = match self {
+            Self::Home => "loading your X home page",
+            Self::Download => "downloading X’s website files",
+            _ => "confirming your profile",
+        };
+        match error {
+            Error::Timeout => format!("Timed out while {action}."),
+            Error::Unavailable => format!("X was unavailable while {action}."),
+            _ => format!("Lost the connection while {action}."),
+        }
+    }
 }
 
 impl Store {
@@ -38,13 +68,12 @@ impl Store {
             match result {
                 Ok(()) => {
                     self.web_state.set(WebState::Ready);
-                    // WebView can wait for a late resource long after X has
-                    // started drawing. Never discard the page just because
-                    // Android hasn't sent onPageFinished yet.
+                    // One deadline covers the sign-in page, account check and
+                    // any retries. A pending session stays in memory only.
                     self.owner.run(|| {
                         set_timeout(Duration::from_secs(600), move || {
-                            if self.web_current(serial) && self.web_state.get() == WebState::Ready {
-                                self.web_error("Sign-in timed out. Start again.");
+                            if self.web_current(serial) {
+                                self.fail_web("Sign-in timed out. Start again.".into());
                             }
                         });
                     });
@@ -60,17 +89,26 @@ impl Store {
         {
             return;
         }
-        self.login_serial.with(|serial| *serial += 1);
-        self.web_state.set(WebState::Failed(message.to_owned()));
-        self.clean_web();
+        self.fail_web(message.to_owned());
     }
 
-    pub(super) fn clean_web(self) {
-        self.task(async move {
-            if let Err(e) = login::close().await {
-                self.notify(e.to_string());
-            }
-        });
+    fn fail_web(self, message: String) {
+        self.stop_web();
+        self.web_state.set(WebState::Failed(message));
+    }
+
+    pub(super) fn stop_web(self) {
+        self.login_serial.with(|serial| *serial += 1);
+        if let Some(attempt) = self.verifying.replace(None) {
+            attempt.revoke();
+        }
+        if matches!(self.web_state.get(), WebState::Ready | WebState::Opening) {
+            self.task(async move {
+                if let Err(e) = login::close().await {
+                    self.notify(e.to_string());
+                }
+            });
+        }
     }
 
     pub fn web_continue(self, automatic: bool) {
@@ -98,26 +136,67 @@ impl Store {
             dismiss_keyboard();
             // Unmount the page and remove its site data even when X later
             // rejects the native request, or the user cancels during verification.
-            self.web_state.set(WebState::Verifying);
+            self.web_state
+                .set(WebState::Verifying(Verification::Closing));
             self.verifying.replace(Some(session.clone()));
-            let result = async {
-                login::close().await?;
-                if !self.web_current(serial) {
-                    return Err(Error::Cancelled);
-                }
-                let account = session.verify().await?;
-                self.auth
-                    .connect(account, || self.web_current(serial))
-                    .await
-            }
-            .await;
+            let closed = login::close().await;
             if !self.web_current(serial) {
                 return;
             }
-            self.verifying.replace(None);
+            match closed {
+                Ok(()) => self.check_account(session),
+                Err(e) => self.fail_web(e.to_string()),
+            }
+        });
+    }
+
+    pub fn retry_check(self) {
+        if self.panel.get() == Some(Panel::WebLogin)
+            && matches!(self.web_state.get(), WebState::RetryCheck(_))
+            && let Some(session) = self.verifying.get()
+        {
+            self.check_account(session);
+        }
+    }
+
+    fn check_account(self, session: Rc<Session>) {
+        let serial = self.login_serial.get();
+        self.web_state.set(WebState::Verifying(Verification::Home));
+        self.task(async move {
+            let report = move |step| {
+                if self.web_current(serial) {
+                    self.web_state.set(WebState::Verifying(step));
+                }
+            };
+            let result = session.verify(report).await;
+            if !self.web_current(serial) {
+                return;
+            }
             match result {
-                Ok(()) => self.connected(false),
-                Err(e) => self.web_state.set(WebState::Failed(e.to_string())),
+                Ok(account) => {
+                    report(Verification::Saving);
+                    let saved = self
+                        .auth
+                        .connect(account, || self.web_current(serial))
+                        .await;
+                    if !self.web_current(serial) {
+                        return;
+                    }
+                    match saved {
+                        Ok(()) => {
+                            self.verifying.replace(None);
+                            self.connected(false);
+                        }
+                        Err(e) => self.fail_web(e.to_string()),
+                    }
+                }
+                Err(e @ (Error::Timeout | Error::Connection | Error::Unavailable)) => {
+                    if let WebState::Verifying(step) = self.web_state.get() {
+                        self.web_state
+                            .set(WebState::RetryCheck(step.interruption(&e)));
+                    }
+                }
+                Err(e) => self.fail_web(e.to_string()),
             }
         });
     }

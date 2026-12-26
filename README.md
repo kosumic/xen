@@ -10,7 +10,9 @@ Xen is an independent Android client for X, built in Rust with [Native Shell 0.1
 2. Use X’s own username, email or phone sign-in and complete any verification on X. Navigation is limited to `x.com`, so sign-in with an external provider may be unavailable. If X finishes without returning you to Xen, tap **Continue**.
 3. Xen closes the WebView and asks X to confirm the signed-in account. After confirmation, **Following** opens in the native client. Tap your avatar and **Sign out** to remove the saved session.
 
-The first load can take a while on a slow connection. The percentage shows Android’s progress loading the page. X may still be preparing the sign-in form after the percentage disappears. If the X logo stays on screen, **Reload** opens a fresh copy of the sign-in page and discards any unfinished form. You have ten minutes to complete sign-in, including reloads.
+The first load can take a while on a slow connection. The percentage shows Android’s progress loading the page. X may still be preparing the sign-in form after the percentage disappears. If the X logo stays on screen, **Reload** opens a fresh copy of the sign-in page and discards any unfinished form.
+
+**Checking your account** shows which step Xen is waiting for. A temporary network failure offers **Retry check** so you can continue without typing your password again. Xen keeps this pending session in memory until X confirms your profile. Cancelling, closing the app’s process, an access denial or the ten-minute sign-in deadline discards it. Reloads and retries share that deadline.
 
 **Website access is experimental.** This path uses your website session, with no developer ID or X API credit setup. It never falls back to the paid API. The architecture is inspired by [MaterialX](https://github.com/Grabstertv/MaterialX). X’s website operations are undocumented, can change, and may require access that X does not grant to independent clients. A successful login page alone does not guarantee access to posts. Xen does not borrow another app’s credentials or reproduce X’s client-verification mechanism. If a request is denied, Xen reports that failure. See [X’s terms](https://x.com/en/tos) and [MaterialX’s disclaimer](https://github.com/Grabstertv/MaterialX#disclaimer) before using your account.
 
@@ -77,7 +79,7 @@ The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the screens 
 
 Run `nsh test` or `cargo test --locked` for [website session tests](src/site/tests.rs) and [Android behavior tests](tests/android.rs). They use NSH’s headless engine, in-memory storage and synthetic responses. No account is required.
 
-The Android 16 emulator checks covered X’s public sign-in form, cancellation, an interrupted sign-in and the native offline timeline. A separate disconnected test build used a fictional account to exercise Android cookie cleanup, Keystore persistence, session renewal, ad filtering and sign-out. No real account was used. Live signed-in timelines and account changes remain unverified.
+The Android 16 emulator checks covered X’s public sign-in form, cancellation, an interrupted sign-in and the native offline timeline. A separate disconnected test build used a fictional account to exercise Android cookie cleanup, Keystore persistence, session renewal, ad filtering and sign-out. The headless tests cover slow downloads, retrying a profile check, cancellation, expiry and access denials. Live signed-in timelines and account changes remain unverified.
 
 ## Sample photos
 

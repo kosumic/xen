@@ -1,13 +1,14 @@
 use nsh_core::{platform::HttpRequest, prelude::HttpResponse};
 use serde_json::{Value, json};
+use std::time::Duration;
 use zeroize::Zeroize;
 
 use super::{
-    Session, decode,
+    Session, Verification, decode,
     operations::{self, Catalog, Operation},
 };
 use crate::{
-    http::{Error, Result, fetch_response, form},
+    http::{Error, REQUEST_TIMEOUT, Result, fetch_response, form},
     model::{Action, Feed, Page, Post, Relationship, SearchMode, User, now},
 };
 
@@ -17,6 +18,10 @@ const DENIED: &str =
     "X didn’t allow this request from Xen. Check for verification prompts on x.com.";
 const LIMITED: &str = "X rate limit reached. Try again later.";
 const INVALID: &str = "X returned a response Xen couldn’t read.";
+// NSH's Android client already times out a stalled connection/read. These
+// are whole-response limits, including the transfer of the full body.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(240);
 
 fn status(response: &HttpResponse) -> Result<()> {
     match response.status() {
@@ -25,6 +30,8 @@ fn status(response: &HttpResponse) -> Result<()> {
         429 => Err(LIMITED.into()),
         404 | 422 => Err(operations::UNAVAILABLE.into()),
         300..=399 | 402 | 403 => Err(DENIED.into()),
+        408 => Err(Error::Timeout),
+        500 | 502..=504 => Err(Error::Unavailable),
         _ => Err("X couldn’t complete that request. Try again later.".into()),
     }
 }
@@ -116,7 +123,19 @@ impl Session {
         }
     }
 
-    async fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
+    async fn fetch(&self, req: HttpRequest, limit: Duration) -> Result<HttpResponse> {
+        self.active()?;
+        // Dropping the awaiting future cancels NSH's in-flight request.
+        let result = futures_lite::future::or(fetch_response(req, limit), async {
+            self.cancelled.notified().await;
+            Err(Error::Cancelled)
+        })
+        .await;
+        self.active()?;
+        result
+    }
+
+    async fn send(&self, req: HttpRequest, limit: Duration) -> Result<HttpResponse> {
         self.active()?;
         if self.retry_after.get() > now() {
             return Err(LIMITED.into());
@@ -138,9 +157,7 @@ impl Session {
                 ),
             )
             .header("x-csrf-token", self.csrf.borrow().as_str());
-        let result = fetch_response(req).await;
-        self.active()?;
-        let response = result?;
+        let response = self.fetch(req, limit).await?;
         if response.status() == 429
             && let Some(until) = response.header("retry-after").and_then(|hint| {
                 hint.parse::<u32>()
@@ -169,22 +186,33 @@ impl Session {
         Ok(response)
     }
 
-    async fn operation(&self, name: &str) -> Result<Operation> {
+    async fn operation(&self, name: &str, report: &dyn Fn(Verification)) -> Result<Operation> {
         let mut guard = self.catalog.lock().await;
+        self.active()?;
         if let Some(catalog) = guard.as_ref() {
             return catalog.get(name);
         }
+        report(Verification::Home);
         let page = self
-            .send(HttpRequest::get("https://x.com/home").header("Accept", "text/html"))
+            .send(
+                HttpRequest::get("https://x.com/home").header("Accept", "text/html"),
+                CHECK_TIMEOUT,
+            )
             .await?;
         status(&page)?;
         let body = zeroize::Zeroizing::new(page.body);
         let html = std::str::from_utf8(&body).map_err(|_| Error::from(INVALID))?;
         let url = operations::bundle(html)?;
-        let asset = fetch_response(HttpRequest::get(url).header("User-Agent", AGENT)).await?;
-        self.active()?;
+        report(Verification::Download);
+        let asset = self
+            .fetch(
+                HttpRequest::get(url).header("User-Agent", AGENT),
+                BUNDLE_TIMEOUT,
+            )
+            .await?;
         status(&asset)?;
         // Parsing a multi-megabyte website asset must not block the UI thread.
+        report(Verification::Reading);
         let catalog = nsh_core::prelude::blocking(move || {
             let html = std::str::from_utf8(&body).map_err(|_| Error::from(INVALID))?;
             let client = std::str::from_utf8(&asset.body).map_err(|_| Error::from(INVALID))?;
@@ -198,8 +226,17 @@ impl Session {
         operation
     }
 
-    pub(super) async fn query(&self, name: &str, vars: Value) -> Result<Value> {
-        let op = self.operation(name).await?;
+    async fn query(&self, name: &str, vars: Value) -> Result<Value> {
+        self.query_with_progress(name, vars, &|_| {}).await
+    }
+
+    pub(super) async fn query_with_progress(
+        &self,
+        name: &str,
+        vars: Value,
+        report: &dyn Fn(Verification),
+    ) -> Result<Value> {
+        let op = self.operation(name, report).await?;
         let endpoint = format!("{ORIGIN}/i/api/graphql/{}/{name}", op.id);
         let request = if op.write || matches!(name, "HomeLatestTimeline" | "HomeTimeline") {
             let body = json!({"variables": vars, "queryId": op.id, "features": op.features});
@@ -212,8 +249,14 @@ impl Session {
             ]);
             HttpRequest::get(format!("{endpoint}?{params}"))
         };
+        let limit = if name == "Viewer" {
+            report(Verification::Viewer);
+            CHECK_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
         let response = self
-            .send(request.header("Accept", "application/json"))
+            .send(request.header("Accept", "application/json"), limit)
             .await?;
         if matches!(response.status(), 404 | 422) {
             // A later, user-initiated request can refresh the operation names.
@@ -305,7 +348,7 @@ impl Session {
             form(&[("user_id", id)]),
         )
         .header("Content-Type", "application/x-www-form-urlencoded");
-        let data = json_response(&self.send(request).await?)?;
+        let data = json_response(&self.send(request, REQUEST_TIMEOUT).await?)?;
         if data["id_str"] == id {
             if data["follow_request_sent"] == true {
                 return Ok(Relationship::Pending);

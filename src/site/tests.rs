@@ -37,22 +37,29 @@ fn timeline(entries: Value) -> Value {
     json!({"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":entries}]}}})
 }
 
-fn route(method: &str, status: u16, body: &str) -> (String, StubRoute) {
+fn response(status: u16, body: &str) -> StubResponse {
     let mut response = StubResponse::default();
     response.status = status;
     response.body = body.as_bytes().to_vec();
-    (method.to_string(), response.into())
+    response
+}
+
+fn route(method: &str, status: u16, body: &str) -> (String, StubRoute) {
+    (method.to_string(), response(status, body).into())
 }
 
 type App = (Headless, Arc<StubNetwork>, Arc<MemoryStorage>);
+const HOME_PAGE: &str = "GET https://x.com/home";
+const SCRIPT: &str = "GET https://abs.twimg.com/responsive-web/client-web/main.demo.js";
+const VIEWER: &str = "GET https://x.com/i/api/graphql/sample_Viewer/Viewer*";
+const HTML: &str =
+    r#"<script src="https://abs.twimg.com/responsive-web/client-web/main.demo.js"></script>"#;
 
 fn sign_in(
     status: u16,
     viewer: Value,
     mut routes: Vec<(String, StubRoute)>,
 ) -> Result<App, String> {
-    let base = "https://x.com/i/api/graphql";
-    let asset = "https://abs.twimg.com/responsive-web/client-web/main.demo.js";
     let script = [
         "Viewer", "HomeLatestTimeline", "HomeTimeline", "Bookmarks", "FavoriteTweet",
         "CreateTweet", "SearchTimeline", "NotificationsTimeline", "TweetDetail"
@@ -71,17 +78,9 @@ fn sign_in(
         .collect::<Vec<_>>()
         .join(",");
     routes.extend([
-        route(
-            "GET https://x.com/home",
-            200,
-            &format!(r#"<script src="{asset}"></script>"#),
-        ),
-        route(&format!("GET {asset}"), 200, &script),
-        route(
-            &format!("GET {base}/sample_Viewer/Viewer*"),
-            status,
-            &viewer.to_string(),
-        ),
+        route(HOME_PAGE, 200, HTML),
+        route(SCRIPT, 200, &script),
+        route(VIEWER, status, &viewer.to_string()),
     ]);
     start(routes)
 }
@@ -194,6 +193,7 @@ fn account_sign_in_uses_native_timelines_and_keeps_session_on_device() -> Result
 #[test]
 fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), String> {
     for (status, data) in [
+        (401, json!({})),
         (403, json!({"message":"secret-response"})),
         (
             200,
@@ -205,6 +205,7 @@ fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), St
     ] {
         let (mut app, network, _) = sign_in(status, data, vec![])?;
         app.wait_for("Couldn’t connect to X")?;
+        assert!(app.screen().id("label:Retry check").is_err());
         assert!(
             !app.screen()
                 .texts()
@@ -214,6 +215,149 @@ fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), St
         app.press("Cancel")?;
         app.wait_for("Explore offline")?;
         assert_eq!(network.requests().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn slow_verification_can_finish_without_restarting_sign_in() -> Result<(), String> {
+    let mut home = response(200, HTML);
+    home.delay = Duration::from_secs(32);
+    let mut script = response(200, r#"{queryId:"sample_Viewer","#);
+    script.parts = vec![
+        (Duration::from_secs(45), br#"operationName:"Viewer","#.to_vec()),
+        (Duration::from_secs(45), br#"operationType:"query"},"#.to_vec()),
+        (Duration::from_secs(45), br#"{queryId:"sample_HomeLatestTimeline",operationName:"HomeLatestTimeline",operationType:"query"}"#.to_vec()),
+    ];
+    let mut profile = response(200, &viewer().to_string());
+    profile.delay = Duration::from_secs(35);
+    let (mut app, network, _) = start(vec![
+        (HOME_PAGE.into(), home.into()),
+        (SCRIPT.into(), script.into()),
+        (VIEWER.into(), profile.into()),
+        route(HOME, 200, &feed(tweet("100", "My first post"))),
+    ])?;
+    app.wait_for("Loading your X home page…")?;
+    app.wait(Duration::from_secs(35))?;
+    app.wait_for("Downloading X’s website files…")?;
+    app.wait(Duration::from_secs(136))?;
+    app.wait_for("Confirming your profile with X…")?;
+    assert!(network.requests().iter().all(|r| r.method == "GET"));
+    app.wait(Duration::from_secs(36))?;
+    app.wait_for("My first post")?;
+    assert_eq!(network.requests().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn retrying_a_timed_out_profile_check_reuses_the_pending_sign_in() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = AtomicBool::new(true);
+    let check = StubRoute::Handler(Arc::new(move |_, reply| {
+        let mut result = response(200, &viewer().to_string());
+        result.open = first.swap(false, Ordering::SeqCst);
+        reply.send(result);
+    }));
+    let (mut app, network, storage) = sign_in(
+        200,
+        viewer(),
+        vec![
+            (VIEWER.into(), check),
+            route(HOME, 200, &feed(tweet("101", "After a retry"))),
+        ],
+    )?;
+    app.wait_for("Confirming your profile with X…")?;
+    app.wait(Duration::from_secs(100))?;
+    app.wait_for("Timed out while confirming your profile.")?;
+    assert!(network.requests().iter().all(|r| r.method == "GET"));
+    assert!(
+        storage
+            .entries()
+            .values()
+            .all(|v| !v.contains("local-only-grant"))
+    );
+    app.press("Retry check")?;
+    app.wait_for("After a retry")?;
+    let requests = network.requests();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.contains("/Viewer?"))
+            .count(),
+        2
+    );
+    assert_eq!(requests.iter().filter(|r| r.method == "POST").count(), 1);
+    assert!(app.screen().opened_urls().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_broken_public_download_can_retry_without_leaking_credentials() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = AtomicBool::new(true);
+    let script = StubRoute::Handler(Arc::new(move |_, reply| {
+        let mut result = response(
+            200,
+            r#"{queryId:"sample_Viewer",operationName:"Viewer",operationType:"query"}"#,
+        );
+        if first.swap(false, Ordering::SeqCst) {
+            result.error = Some("private network diagnostics".into());
+        }
+        reply.send(result);
+    }));
+    let (mut app, network, _) = sign_in(403, json!({}), vec![(SCRIPT.into(), script)])?;
+    app.wait_for("Lost the connection while downloading X’s website files.")?;
+    assert!(
+        !app.screen()
+            .texts()
+            .join(" ")
+            .contains("private network diagnostics")
+    );
+    app.press("Retry check")?;
+    app.wait_for("X didn’t allow this request from Xen. Check for verification prompts on x.com.")?;
+    assert!(app.screen().id("label:Retry check").is_err());
+    let requests = network.requests();
+    let downloads: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.starts_with("https://abs.twimg.com/"))
+        .collect();
+    assert_eq!(downloads.len(), 2);
+    for req in downloads {
+        assert!(!req.follow_redirects);
+        assert!(req.headers.iter().all(|(name, _)| !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "authorization" | "cookie" | "x-csrf-token"
+        )));
+    }
+    assert!(requests.iter().all(|r| r.method == "GET"));
+    Ok(())
+}
+
+#[test]
+fn a_pending_check_cannot_outlive_cancellation_or_the_sign_in_deadline() -> Result<(), String> {
+    for cancel in [true, false] {
+        let (mut app, network, storage) = start(vec![route(HOME_PAGE, 503, "private detail")])?;
+        app.wait_for("X was unavailable while loading your X home page.")?;
+        app.wait_for("Retry check")?;
+        assert!(!app.screen().texts().join(" ").contains("private detail"));
+        if cancel {
+            app.press("Cancel")?;
+        }
+        app.wait(Duration::from_secs(601))?;
+        if !cancel {
+            app.wait_for("Sign-in timed out. Start again.")?;
+            app.press("Cancel")?;
+        }
+        app.wait_for("Explore offline")?;
+        assert!(app.screen().id("label:Retry check").is_err());
+        assert_eq!(network.requests().len(), 1);
+        assert!(
+            storage
+                .entries()
+                .values()
+                .all(|v| !v.contains("fixture-csrf"))
+        );
     }
     Ok(())
 }
@@ -384,15 +528,13 @@ fn only_a_complete_unambiguous_x_session_can_start_verification() {
 
 #[test]
 fn cancel_during_network_verification_stops_account_access() -> Result<(), String> {
-    let mut response = StubResponse::default();
-    response.status = 200;
-    response.body =
-        br#"<script src="https://abs.twimg.com/responsive-web/client-web/main.demo.js"></script>"#
-            .to_vec();
+    let mut response = response(200, HTML);
     response.delay = Duration::from_secs(2);
-    let (mut app, network, storage) =
-        start(vec![("GET https://x.com/home".into(), response.into())])?;
-    app.wait_for("Checking your account…")?;
+    let (mut app, network, storage) = start(vec![(HOME_PAGE.into(), response.into())])?;
+    // The checking screen also covers local cleanup, before the request starts.
+    app.wait_for("Loading your X home page…")?;
+    app.wait(Duration::from_millis(200))?;
+    assert_eq!(network.requests().len(), 1);
     app.press("Cancel")?;
     app.wait(Duration::from_secs(3))?;
     app.wait_for("Explore offline")?;

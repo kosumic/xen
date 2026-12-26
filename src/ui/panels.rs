@@ -266,6 +266,34 @@ fn web_progress(browser: ElementRef) -> View {
     ))
 }
 
+fn web_failure(s: Store, message: String, retry_check: bool) -> View {
+    let retry = if retry_check {
+        primary("Retry check", move || s.retry_check())
+    } else {
+        primary("Try again", move || s.web_login())
+    };
+    view()
+        .flex_1()
+        .p_6()
+        .gap_4()
+        .child(bold("Couldn’t connect to X", 24.))
+        .child(label(message, 16., MUTED).line_height(px(23.)))
+        .child(retry_check.then(|| {
+            label(
+                "Retry without signing in again. Cancelling discards this sign-in.",
+                15.,
+                MUTED,
+            )
+            .line_height(px(21.))
+        }))
+        .child(retry.self_start().min_h(px(44.)))
+        .child(
+            button("Cancel", move || s.close())
+                .py_3()
+                .child(bold("Cancel", 16.)),
+        )
+}
+
 fn web_login(s: Store) -> View {
     let browser = element_ref();
     let reload = when(
@@ -341,28 +369,24 @@ fn web_login(s: Store) -> View {
                         ),
                 )
         }
-        WebState::Verifying => center()
-            .flex_1()
-            .gap_4()
-            .child(icon(Icon::X, 36.))
-            .child(bold("Checking your account…", 19.))
-            .child(primary("Cancel", move || s.close())),
-        WebState::Failed(message) => view()
-            .flex_1()
-            .p_6()
-            .gap_4()
-            .child(bold("Couldn’t connect to X", 24.))
-            .child(label(message, 16., MUTED).line_height(px(23.)))
-            .child(
-                primary("Try again", move || s.web_login())
-                    .self_start()
-                    .min_h(px(44.)),
-            )
-            .child(
-                button("Cancel", move || s.close())
-                    .py_3()
-                    .child(bold("Cancel", 16.)),
-            ),
+        WebState::Verifying(step) => {
+            let seconds = signal(0u32);
+            set_interval(Duration::from_secs(1), move || seconds.update(|n| *n += 1));
+            center()
+                .flex_1()
+                .px_4()
+                .gap_4()
+                .child(icon(Icon::X, 36.))
+                .child(bold("Checking your account…", 19.))
+                .child(label(step.description(), 16., MUTED))
+                .child(when(
+                    move || seconds.get() >= 10,
+                    move || label(move || format!("{}s elapsed", seconds.get()), 14., MUTED),
+                ))
+                .child(primary("Cancel", move || s.close()))
+        }
+        WebState::RetryCheck(message) => web_failure(s, message, true),
+        WebState::Failed(message) => web_failure(s, message, false),
     });
     view()
         .flex_1()

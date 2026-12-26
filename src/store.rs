@@ -398,7 +398,7 @@ impl Store {
         match error {
             Error::Expired => self.logout(true),
             Error::Cancelled => {}
-            Error::Message(message) => self.notify(message),
+            other => self.notify(other.to_string()),
         }
     }
 
@@ -728,13 +728,7 @@ impl Store {
     pub fn close(self) {
         dismiss_keyboard();
         if self.panel.get() == Some(Panel::WebLogin) {
-            self.login_serial.with(|serial| *serial += 1);
-            if let Some(attempt) = self.verifying.replace(None) {
-                attempt.revoke();
-            }
-            if matches!(self.web_state.get(), WebState::Ready | WebState::Opening) {
-                self.clean_web();
-            }
+            self.stop_web();
             self.web_state.set(WebState::Opening);
         }
         if self.panel.get() == Some(Panel::Compose) {

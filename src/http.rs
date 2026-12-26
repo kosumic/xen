@@ -11,6 +11,9 @@ use url::form_urlencoded::Serializer;
 pub enum Error {
     Expired,
     Cancelled,
+    Timeout,
+    Connection,
+    Unavailable,
     Message(String),
 }
 
@@ -25,6 +28,9 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Expired => "Session expired. Sign in again.",
             Self::Cancelled => "Sign-in was cancelled.",
+            Self::Timeout => "X took too long to respond. Try again.",
+            Self::Connection => "Connection failed. Try again.",
+            Self::Unavailable => "X couldn’t complete that request. Try again later.",
             Self::Message(s) => s,
         })
     }
@@ -37,25 +43,23 @@ pub fn form(params: &[(&str, &str)]) -> String {
     Serializer::new(String::new()).extend_pairs(params).finish()
 }
 
-pub async fn fetch_response(mut request: HttpRequest) -> Result<HttpResponse> {
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub async fn fetch_response(mut request: HttpRequest, limit: Duration) -> Result<HttpResponse> {
     request.follow_redirects = false;
     request.cache = HttpCache::NoStore;
     futures_lite::future::or(
+        async { fetch(request).await.map_err(|_| Error::Connection) },
         async {
-            fetch(request)
-                .await
-                .map_err(|_| Error::from("Connection failed. Try again."))
-        },
-        async {
-            timer(Duration::from_secs(20)).await;
-            Err(Error::from("X took too long to respond. Try again."))
+            timer(limit).await;
+            Err(Error::Timeout)
         },
     )
     .await
 }
 
 pub async fn send(request: HttpRequest) -> Result<Value> {
-    let response = fetch_response(request).await?;
+    let response = fetch_response(request, REQUEST_TIMEOUT).await?;
     let value = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
     if response.ok()
         && !value.is_null()

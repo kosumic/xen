@@ -55,6 +55,48 @@ fn bottom_navigation_clears_the_gesture_area_or_keyboard_once() -> Result<(), St
 }
 
 #[test]
+fn only_mobile_feeds_can_extend_behind_the_gesture_handle() -> Result<(), String> {
+    let (mut app, _) = start()?;
+    app.set_environment("gesture navigation", |env| {
+        env.safe_area.top = Points(24.);
+        env.safe_area.bottom = Points(24.);
+    })?;
+    let original = app.screen().id("id:x.com")?;
+    let report = |app: &mut Headless, message: &str| {
+        app.engine().control().dispatch_event(
+            original,
+            nsh_core::EventKind::Message,
+            nsh_core::EventPayload::Map(vec![(
+                "data",
+                nsh_core::PayloadValue::Str(message.into()),
+            )]),
+        );
+        app.wait(Duration::from_millis(100))
+    };
+    let height = |app: &Headless| -> Result<Points, String> {
+        assert_eq!(app.screen().id("id:x.com")?, original);
+        Ok(app.screen().layout("id:x.com")?.unwrap().bounds.size.height)
+    };
+    report(&mut app, "xen:tabs")?;
+    assert_eq!(height(&app)?, Points(842.)); // sign-in
+    home(&mut app)?;
+    report(&mut app, "xen:tabs")?;
+    assert_eq!(height(&app)?, Points(866.));
+    app.wait(Duration::from_secs(3))?;
+    assert_eq!(height(&app)?, Points(866.)); // the loading indicator overlays the feed
+    app.set_environment("keyboard", |env| env.keyboard_height = Points(320.))?;
+    assert_eq!(height(&app)?, Points(546.));
+    app.set_environment("close keyboard", |env| env.keyboard_height = Points(0.))?;
+    assert_eq!(height(&app)?, Points(866.));
+    report(&mut app, "xen:no-tabs")?;
+    assert_eq!(height(&app)?, Points(842.));
+    report(&mut app, "xen:tabs")?;
+    navigate(&mut app, "https://x.com/settings")?;
+    assert_eq!(height(&app)?, Points(842.));
+    Ok(())
+}
+
+#[test]
 fn a_slow_connection_offers_reload_and_gives_the_form_room_above_the_keyboard() -> Result<(), String>
 {
     let (mut app, network) = start()?;
@@ -104,15 +146,16 @@ fn page_error(app: &mut Headless, reason: &str) -> Result<(), String> {
 }
 
 fn home(app: &mut Headless) -> Result<(), String> {
+    navigate(app, "https://x.com/home")
+}
+
+fn navigate(app: &mut Headless, url: &str) -> Result<(), String> {
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(
         id,
         nsh_core::EventKind::NavigationStateChange,
         nsh_core::EventPayload::Map(vec![
-            (
-                "url",
-                nsh_core::PayloadValue::Str("https://x.com/home".into()),
-            ),
+            ("url", nsh_core::PayloadValue::Str(url.into())),
             ("loading", nsh_core::PayloadValue::Bool(false)),
         ]),
     );

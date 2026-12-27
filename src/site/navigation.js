@@ -2,7 +2,7 @@
 // recognized phone tab strip, never a top tab list, drawer or post toolbar.
 function fitMobileNavigation(css) {
   const key = Symbol.for("dev.kosumi.xen.navigation");
-  if (window[key]) return window[key]();
+  if (window[key]) return window[key].refresh();
 
   const phone = matchMedia("(max-width: 511.98px)");
   const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
@@ -12,7 +12,7 @@ function fitMobileNavigation(css) {
   const composeButton = 'button[data-compose-fab="true"],[data-testid="FloatingActionButtons_Tweet_Button"]';
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = 'nav,[role="navigation"],' + compose;
-  let nav, fab, path, style, pending = false;
+  let nav, fab, path, style, pending = false, typing = false;
   let scroller, anchor = 0;
   const marks = [];
 
@@ -83,6 +83,23 @@ function fitMobileNavigation(css) {
     anchor = Math.max(0, scrollY);
   }
 
+  // Only the presence of the phone controls crosses the bridge. A hidden
+  // strip still owns the inset, so scrolling never resizes the WebView.
+  function reportTabs() {
+    window.nsh?.postMessage(nav ? "xen:tabs" : "xen:no-tabs");
+  }
+
+  // The keyboard can resize the WebView one frame after focus changes.
+  // Do not move an editor that is already in view.
+  function revealEditor() {
+    if (!typing || !nav || blocked.test(location.pathname)) return;
+    const field = document.activeElement;
+    if (field?.matches('input,textarea,[contenteditable="true"]') &&
+        field.getBoundingClientRect().bottom > innerHeight) {
+      field.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+  }
+
   function refresh() {
     pending = false;
     const root = document.documentElement;
@@ -104,7 +121,7 @@ function fitMobileNavigation(css) {
     nav = bar;
     fab = button;
     scroller = null;
-    if (!nav) return;
+    if (!nav) return reportTabs();
     if (!style) {
       style = document.createElement("style");
       style.textContent = css;
@@ -118,6 +135,7 @@ function fitMobileNavigation(css) {
       mark(fab, "data-xen-plus");
     }
     show();
+    reportTabs();
   }
 
   function schedule() {
@@ -131,7 +149,7 @@ function fitMobileNavigation(css) {
   // Follow the main scrolling surface only. A nested carousel, sheet or
   // scrolling conversation must not move the controls beneath it.
   function scroll({target}) {
-    if (!nav || blocked.test(location.pathname)) return;
+    if (!nav || typing || blocked.test(location.pathname)) return;
     if (scroller !== target) {
       if (target !== document) {
         if (target.clientHeight < innerHeight * .55 || target.clientWidth < innerWidth * .75 ||
@@ -150,11 +168,27 @@ function fitMobileNavigation(css) {
     anchor = y;
   }
 
-  window[key] = schedule;
+  window[key] = {
+    refresh() {
+      // A tab strip can already be mounted when a sign-in redirect finishes.
+      if (nav && nav.isConnected && !blocked.test(location.pathname)) reportTabs();
+      schedule();
+    },
+    setInsets(bottom, keyboard) {
+      const root = document.documentElement;
+      root.style.setProperty("--xen-bottom", bottom + "px");
+      root.toggleAttribute("data-xen-keyboard", keyboard);
+      if (typing === keyboard) return;
+      typing = keyboard;
+      if (typing) requestAnimationFrame(revealEditor);
+      else show();
+    }
+  };
   document.addEventListener("scroll", scroll, {capture: true, passive: true});
   document.addEventListener("focusin", e => {
     if (nav?.contains(e.target)) show();
   });
+  window.addEventListener("resize", revealEditor);
   for (const event of ["resize", "pageshow", "popstate", "fullscreenchange"]) {
     window.addEventListener(event, schedule);
   }

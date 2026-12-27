@@ -80,6 +80,8 @@
   });
   const rect = node => node.getBoundingClientRect();
   const width = () => document.documentElement.clientWidth;
+  // The Android fixture supplies the measured system navigation inset.
+  const bottom = () => innerHeight - Number(document.documentElement.dataset.gestureInset || 0);
   const mid = node => (rect(node).top + rect(node).bottom) / 2;
   const near = (actual, expected) => Math.abs(actual - expected) < 1.2;
   const home = () => nav.querySelector('svg[data-icon^="icon-home"]');
@@ -93,29 +95,29 @@
     for (let i = 0; ready && !ready() && i < 90; i++) await frame();
     await frame();
   }
-  const raised = () => near(mid(fab), innerHeight - 100) && near(mid(home()), innerHeight - 28);
-  const lowered = () => near(mid(fab), innerHeight - 44) && near(rect(nav).top, innerHeight);
+  const raised = () => near(mid(fab), bottom() - 100) && near(mid(home()), bottom() - 28);
+  const lowered = () => near(mid(fab), bottom() - 44) && near(rect(nav).top, bottom());
   let count = 0;
   function check(ok, name) {
     if (!ok) throw Error(name);
     count++;
   }
   function shown() {
-    const box = rect(bar);
-    check(near(box.height, 56) && near(box.bottom, innerHeight),
-      "bar should occupy the bottom 56 pixels (height " + box.height.toFixed(1) + ", bottom " + box.bottom.toFixed(1) + " of " + innerHeight + ")");
-    check(near(mid(home()), innerHeight - 28), "Home should be centered in the bar");
+    const box = rect(nav.querySelector("a,button"));
+    check(near(box.height, 56) && near(box.bottom, bottom()),
+      "tabs should fill 56 pixels above the gesture area (height " + box.height.toFixed(1) + ", bottom " + box.bottom.toFixed(1) + " of " + bottom() + ")");
+    check(near(mid(home()), bottom() - 28), "Home should be centered in the bar");
     check(near(rect(home()).width, 24), "Home should be a 24 pixel icon");
     const middle = rect(nav.querySelector('a[href="/i/grok"] svg'));
     check(near(middle.left + middle.width / 2, width() / 2), "middle tab should stay centered");
     check(near(rect(fab).width, 56) && near(rect(fab).height, 56), "compose diameter");
-    check(near(mid(fab), innerHeight - 100) && near(rect(fab).right, width() - 16), "compose position");
+    check(near(mid(fab), bottom() - 100) && near(rect(fab).right, width() - 16), "compose position");
     check(tapped(fab), "compose should receive taps");
     check(Number(getComputedStyle(bar).opacity) > .95 && Number(getComputedStyle(holder).opacity) > .95, "controls should stay readable above a video");
   }
   function hidden() {
-    check(rect(nav).top >= innerHeight - 1, "bar should slide past the viewport (" + rect(nav).top.toFixed(1) + " of " + innerHeight + ")");
-    check(near(mid(fab), innerHeight - 44) && tapped(fab), "compose should stay reachable");
+    check(rect(nav).top >= bottom() - 1 && !tapped(nav.querySelector("a,button")), "hidden tabs should no longer receive taps");
+    check(near(mid(fab), bottom() - 44) && tapped(fab), "compose should stay reachable");
   }
   try {
     // In the Android lab, only the actual app injects the stylesheet and script.

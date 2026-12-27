@@ -36,7 +36,7 @@ The Xen 0.6.2 screenshot and X recording both measure 960 × 2142 px at 2.25 px 
 | Compose diameter | 140 px | 126 px |
 | Compose gap to the right edge | 49 px | 36 px |
 
-The five tabs have the same order and their horizontal centers differ by at most 9 px. The clearest difference is vertical. [Xen’s host](../src/site/mod.rs) reserves the 54 px Android gesture area. Above that boundary, Xen’s divider is about 190 px away and its tab centers are 120 px away. X’s corresponding distances are 127 px and 63 px. The previous emulator check used a synthetic 56 dp row, which verified the host spacing but missed the live page’s extra height. The screenshot alone cannot identify the page rule responsible.
+The five tabs have the same order and their horizontal centers differ by at most 9 px. The clearest difference is vertical. Xen 0.6.2 reserved the 54 px Android gesture area. Above that boundary, Xen’s divider was about 190 px away and its tab centers were 120 px away. X’s corresponding distances were 127 px and 63 px. The previous emulator check used a synthetic 56 dp row, which verified the host spacing but missed the live page’s extra height. The screenshot alone cannot identify the page rule responsible.
 
 In X, the bar slides down and fades out around 0.95–1.04 s. The plus button moves down about 126 px and stays visible. Both return around 1.57–1.71 s. The single Xen frame shows a pencil button and faded tabs. A recording of Xen would be needed to compare the motion.
 
@@ -49,6 +49,18 @@ The sample posts also differ. Media starts 162 px from the left in Xen and 144 p
 The [navigation fixture](../tests/navigation.html) starts with a 62 px row, 22 px of extra bottom padding and faded controls. It checks that a swipe moves the bar out of view while compose stays accessible. It also checks that moving controls into a dialog or navigating to sign-in restores the page’s layout. The test uses generated posts and multiple versions of the site’s markup. A signed-in X page can change independently of Xen.
 
 In Android 16 WebView at 960 × 2142, 360 dpi, 1.3 font scale and a 54 px gesture inset, the test Home icon was 45 px wide and centered near y = 2026. The divider was at y = 1962. The 126 px compose button was centered at (862, 1864) and dropped 126 px while scrolling. The same 97 phone checks passed with light mode at 810 × 1800 and with 1.6 font scale at 960 × 2142.
+
+### Xen 0.6.4
+
+In 0.6.3, the WebView ended at y = 2088 on the Pixel. The last 54 px showed the host background even after the tabs slid away. With recognized mobile tabs, Xen now extends the feed behind the handle and applies Android’s measured bottom inset to the controls. This also works on [WebView versions that do not expose system insets to CSS](https://developer.android.com/develop/ui/views/layout/webapps/understand-window-insets). Scrolling moves the controls without resizing the page.
+
+The tab background uses a 72% tint and a 16 px blur on WebViews that support the effect. These are visual estimates from the recording. In the Android 16 fixture, a colored gradient stayed visible through the bar down to the bottom edge. With the row hidden, pixels immediately above and below y = 2088 showed the same underlying gradient. The Home icon stayed centered near y = 2026, and compose moved from y = 1864 to y = 1990.
+
+The keyboard test used a field low in the feed. The tabs and compose button hid while the keyboard was open, and the field scrolled just enough to stay visible. The Saved Home preview also fills the gesture area. Its bottom 248 px remained unchanged as the progress line and reload button appeared.
+
+[Inline video recovery](../src/site/video.js) watches a single vertical swipe for up to two seconds. It remembers a playing video locally in the page. After scrolling settles, the same player, source and route must still be present, with at least 60% of the video’s display area visible, capped at the viewport height for tall videos. A tap, another player taking over or leaving the page cancels recovery. Xen calls [play()](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play) at most once and leaves the sound settings alone.
+
+A plain local clip kept playing in 0.6.3. To exercise the reported symptom, the test feed deliberately paused the clip on a scroll. It stayed paused in 0.6.3 and resumed from the same playback time in 0.6.4. Swiping below the video and across it both worked. Manually paused clips and clips scrolled offscreen stayed paused. This test does not identify the cause on a live X timeline.
 
 ## Startup and privacy
 

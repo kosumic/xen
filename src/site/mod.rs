@@ -18,7 +18,9 @@ const PAGE_SCRIPT: &str = concat!(
     include_str!("navigation.js"),
     "\nfitMobileNavigation(`",
     include_str!("navigation.css"),
-    "`); })();"
+    "`);\n",
+    include_str!("video.js"),
+    "\nkeepInlineVideoPlaying(); })();"
 );
 const BACKGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x000000);
 const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
@@ -45,6 +47,7 @@ struct Browser {
     page: Stored<Option<Page>>,
     protected: Stored<bool>,
     signing_in: Stored<bool>,
+    phone_tabs: Signal<bool>,
     back_available: Stored<bool>,
     notice: Signal<Option<&'static str>>,
 }
@@ -52,6 +55,7 @@ struct Browser {
 impl Browser {
     fn open(self) {
         self.page.replace(None);
+        self.phone_tabs.set(false);
         self.protected.replace(true);
         self.back_available.replace(false);
         self.notice.set(None);
@@ -125,6 +129,9 @@ impl Browser {
         if !matches!(self.screen.get(), Screen::Website(_)) {
             return;
         }
+        if page.protected() || loading {
+            self.phone_tabs.set(false);
+        }
         // Discard the old image even if X immediately redirects away from
         // sign-in, before Android finishes loading the login document.
         #[cfg(target_os = "android")]
@@ -184,6 +191,18 @@ impl Browser {
 
     fn website(self, initial: &'static str) -> View {
         self.signing_in.replace(initial == login::LOGIN);
+        // Only a recognized mobile tab bar can take over the bottom inset.
+        // Older WebViews do not expose it through env(safe-area-inset-bottom).
+        effect(move || {
+            if self.phone_tabs.get() {
+                let bottom = safe_area().bottom.0;
+                let typing = keyboard_height().0 > 0.;
+                self.view.inject_java_script(format!(
+                    "if (window === window.top && location.origin === 'https://x.com') \
+                     window[Symbol.for('dev.kosumi.xen.navigation')]?.setInsets({bottom}, {typing});"
+                ));
+            }
+        });
         // Count only foreground seconds. None ends startup checks for this
         // WebView, including when returning from the background.
         let waiting = signal(Some(0u8));
@@ -233,6 +252,15 @@ impl Browser {
             .test_id("x.com")
             .element_ref(&self.view)
             .flex_1()
+            // Reserve the gesture area on ordinary pages without cropping
+            // the read-only Home preview covering this WebView on startup.
+            .mb(move || {
+                if self.phone_tabs.get() {
+                    px(0.)
+                } else {
+                    px((safe_area().bottom.0 - keyboard_height().0).max(0.))
+                }
+            })
             .pointer_events(move || {
                 if preview.showing() {
                     PointerEvents::None
@@ -250,6 +278,12 @@ impl Browser {
             .on_message(move |message: &str| {
                 // No account or post data. Session state and screenshot
                 // protection still come from Android navigation.
+                if matches!(message, "xen:tabs" | "xen:no-tabs") {
+                    let active = message == "xen:tabs" && !self.protected.get();
+                    if self.phone_tabs.get() != active {
+                        self.phone_tabs.set(active);
+                    }
+                }
                 if message == "xen:ready" {
                     preview.dismiss();
                     waiting.set(None);
@@ -290,21 +324,6 @@ impl Browser {
         view()
             .flex_1()
             .child(when(
-                move || waiting.get().is_some_and(|s| s >= 2) && keyboard_height().0 == 0.,
-                || {
-                    let bar = view()
-                        .role(AccessibilityRole::Progressbar)
-                        .label("Loading X")
-                        .h(px(2.))
-                        .bg(BLUE);
-                    if reduce_motion() {
-                        bar
-                    } else {
-                        bar.animate_pulse()
-                    }
-                },
-            ))
-            .child(when(
                 move || {
                     waiting.get() == Some(SLOW_START_SECONDS)
                         && !preview.showing()
@@ -325,6 +344,27 @@ impl Browser {
                     .child(x)
                     .child(preview.overlay(waiting, reload)),
             )
+            // The loading line must not resize the page or shift Saved Home.
+            .child(when(
+                move || waiting.get().is_some_and(|s| s >= 2) && keyboard_height().0 == 0.,
+                || {
+                    let bar = view()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .pointer_events(PointerEvents::None)
+                        .role(AccessibilityRole::Progressbar)
+                        .label("Loading X")
+                        .h(px(2.))
+                        .bg(BLUE);
+                    if reduce_motion() {
+                        bar
+                    } else {
+                        bar.animate_pulse()
+                    }
+                },
+            ))
     }
 
     fn confirm_sign_out(self) {
@@ -403,6 +443,7 @@ pub fn root() -> View {
         page: stored(None),
         protected: stored(true),
         signing_in: stored(false),
+        phone_tabs: signal(false),
         back_available: stored(false),
         notice: signal(None),
     };
@@ -412,7 +453,13 @@ pub fn root() -> View {
         .flex_1()
         .bg(BACKGROUND)
         .pt_safe_area()
-        .pb(move || px(safe_area().bottom.0.max(keyboard_height().0)))
+        .pb(move || {
+            if matches!(app.screen.get(), Screen::Website(_)) {
+                keyboard_height()
+            } else {
+                px(safe_area().bottom.0.max(keyboard_height().0))
+            }
+        })
         .child(dynamic(move || match app.screen.get() {
             Screen::Preparing => view()
                 .flex_1()

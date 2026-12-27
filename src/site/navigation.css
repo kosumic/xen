@@ -1,7 +1,8 @@
-/* The WebView already ends above Android's gesture area. Use CSS pixels
-   for the control geometry so changing text size doesn't enlarge the bar. */
+/* Paint through the system gesture area. Only the controls stay above it.
+   The host supplies its measured inset while the phone tabs are mounted. */
 :root[data-xen-nav] {
   --xen-bar: 56px;
+  --xen-inset: var(--xen-bottom, 0px);
   --xen-edge: max(0px, var(--x-cookie-banner-clearance, 0px));
   --xen-move: 0px;
   --xen-time: 140ms;
@@ -55,19 +56,30 @@
   transition: transform var(--xen-time) ease-out !important;
 }
 [data-xen-bar][data-xen-pin] {
+  height: calc(var(--xen-bar) + var(--xen-inset)) !important;
+  padding-bottom: var(--xen-inset) !important;
   transition-property: transform, opacity !important;
-  background: var(--xen-surface) !important;
+  background: rgb(17 20 22 / 82%) !important;
   box-shadow: 0 -0.5px var(--x-border-divider, #80808055) !important;
   overflow: hidden !important;
 }
-@supports (backdrop-filter: blur(12px)) and (color: color-mix(in srgb, black, white)) {
+@media (prefers-color-scheme: light) {
   [data-xen-bar][data-xen-pin] {
-    background: color-mix(in srgb, var(--xen-surface) 91%, transparent) !important;
-    backdrop-filter: blur(12px) !important;
+    background: rgb(255 255 255 / 82%) !important;
+  }
+}
+@supports (color: color-mix(in srgb, black, white)) {
+  [data-xen-bar][data-xen-pin] {
+    background: color-mix(in srgb, var(--xen-surface) 72%, transparent) !important;
+    backdrop-filter: blur(16px) !important;
   }
 }
 :root[data-xen-nav="hidden"] [data-xen-bar][data-xen-pin] {
   opacity: 0 !important;
+  pointer-events: none !important;
+}
+:root[data-xen-keyboard] [data-xen-pin] {
+  visibility: hidden !important;
   pointer-events: none !important;
 }
 [data-xen-tabs] {
@@ -108,7 +120,7 @@
 [data-xen-compose][data-xen-pin] {
   inset: auto !important;
   inset-inline-end: 16px !important;
-  bottom: calc(var(--xen-edge) + var(--xen-bar) + 16px) !important;
+  bottom: calc(var(--xen-edge) + var(--xen-inset) + var(--xen-bar) + 16px) !important;
 }
 [data-xen-plus] {
   position: relative;

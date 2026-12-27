@@ -1,6 +1,8 @@
 use super::{Mode, Panel, Store};
 use crate::{
     http::Error,
+    model::{Feed, Page, User},
+    sample,
     site::{Session, Verification, login, reader},
 };
 use nsh_core::{WebLoad, prelude::*};
@@ -13,7 +15,16 @@ pub enum WebState {
     Ready,
     Verifying(Verification),
     RetryCheck(String),
-    Failed(String),
+    Failed(&'static str, String),
+}
+
+/// Home can already be visible while X decides whether to provide the
+/// account identity. None means there is no provisional account.
+#[derive(Clone, PartialEq)]
+pub enum ProfileState {
+    Checking,
+    Retry(String),
+    Limited(String),
 }
 
 /// The signed-in website stays in one mounted Android view. This state is
@@ -22,6 +33,9 @@ pub enum WebState {
 pub struct Browser {
     pub view: ElementRef,
     pub hosted: Stored<bool>,
+    // The WebView has unmounted, but its own site data is still available
+    // for an explicit return to x.com if native Home isn't available.
+    pub handoff: Stored<bool>,
     pub browsing: Signal<bool>,
     pub problem: Signal<Option<&'static str>>,
     pub rows: Signal<Vec<reader::Row>>,
@@ -35,6 +49,7 @@ impl Browser {
         Self {
             view: element_ref(),
             hosted: stored(false),
+            handoff: stored(false),
             browsing: signal(false),
             problem: signal(None),
             rows: signal(Vec::new()),
@@ -89,12 +104,10 @@ impl Browser {
 impl Verification {
     pub fn description(self) -> &'static str {
         match self {
-            Self::Closing => "Closing the sign-in page…",
             Self::Home => "Loading your X home page…",
             Self::Download => "Downloading X’s website files…",
             Self::Reading => "Reading X’s website settings…",
-            Self::Viewer => "Confirming your profile with X…",
-            Self::Saving => "Saving your account on this device…",
+            Self::Timeline => "Loading posts from Following…",
         }
     }
 
@@ -102,7 +115,8 @@ impl Verification {
         let action = match self {
             Self::Home => "loading your X home page",
             Self::Download => "downloading X’s website files",
-            _ => "confirming your profile",
+            Self::Reading => "reading X’s website settings",
+            Self::Timeline => "loading your Following timeline",
         };
         match error {
             Error::Timeout => format!("Timed out while {action}."),
@@ -116,7 +130,7 @@ impl Verification {
                     format!("A public X website file didn’t load. {error} Try again later.")
                 }
                 _ => format!(
-                    "Xen couldn’t confirm your profile. {error} Check x.com for verification prompts. Website sign-in alone may not grant Xen access."
+                    "Xen couldn’t load your Following timeline. {error} Check x.com for verification prompts."
                 ),
             },
             _ => error.to_string(),
@@ -126,7 +140,7 @@ impl Verification {
 
 impl Store {
     pub fn website(self) -> bool {
-        self.auth.website().is_some()
+        self.read_only() || self.auth.website().is_some()
     }
 
     fn web_current(self, serial: u64) -> bool {
@@ -155,18 +169,18 @@ impl Store {
         if self.live() || self.signing.get() {
             return;
         }
-        let resume = hosted && login::saved();
+        let resume = login::saved();
         dismiss_keyboard();
         let serial = self.login_serial.replace(self.login_serial.get() + 1) + 1;
         self.browser.hosted.replace(hosted);
-        self.browser.browsing.set(resume);
+        self.browser.browsing.set(hosted && resume);
+        self.browser.handoff.replace(false);
         self.browser.page.set(None);
         self.browser.leave_reader();
         self.browser.can_go_back.replace(false);
         self.browser.problem.set(None);
         self.web_state.set(WebState::Opening);
         self.web_reading.replace(false);
-        self.web_incomplete.set(false);
         self.panel.set(Some(Panel::WebLogin));
         self.task(async move {
             let result = login::open(resume).await;
@@ -176,7 +190,7 @@ impl Store {
             match result {
                 Ok(()) => {
                     self.web_state.set(WebState::Ready);
-                    if !resume {
+                    if !hosted || !resume {
                         self.sign_in_deadline(serial);
                     }
                 }
@@ -191,8 +205,9 @@ impl Store {
         }
         let browser = self.browser;
         if !browser.hosted.get() {
+            browser.page.set(Some(page));
             if page == login::Page::Home {
-                self.web_continue(true);
+                self.web_continue();
             }
             return;
         }
@@ -325,7 +340,8 @@ impl Store {
 
     fn fail_web(self, message: String) {
         self.stop_web();
-        self.web_state.set(WebState::Failed(message));
+        self.web_state
+            .set(WebState::Failed("Couldn’t finish sign-in", message));
     }
 
     pub(super) fn stop_web(self) {
@@ -335,7 +351,14 @@ impl Store {
         if let Some(attempt) = self.verifying.replace(None) {
             attempt.revoke();
         }
-        if matches!(self.web_state.get(), WebState::Ready | WebState::Opening) {
+        if self.browser.handoff.replace(false)
+            || matches!(self.web_state.get(), WebState::Ready | WebState::Opening)
+        {
+            if login::saved()
+                && let Err(e) = login::forget()
+            {
+                self.notify(e.to_string());
+            }
             self.task(async move {
                 if let Err(e) = login::close().await {
                     self.notify(e.to_string());
@@ -344,7 +367,7 @@ impl Store {
         }
     }
 
-    pub fn web_continue(self, automatic: bool) {
+    fn web_continue(self) {
         // A local cookie read must not toggle the controls under the user's
         // finger or cause repeated accessibility events while X settles.
         if self.browser.hosted.get()
@@ -360,30 +383,25 @@ impl Store {
                 return;
             }
             self.web_reading.replace(false);
+            if !self.browser.at_home() {
+                return;
+            }
             let session = match result {
                 Err(e) => return self.web_error(&e.to_string()),
-                Ok(None) => {
-                    if !automatic {
-                        self.web_incomplete.set(true);
-                    }
-                    return;
-                }
+                Ok(None) => return,
                 Ok(Some(session)) => Rc::new(session),
             };
             dismiss_keyboard();
-            // Unmount the page and remove its site data even when X later
-            // rejects the native request, or the user cancels during verification.
-            self.web_state
-                .set(WebState::Verifying(Verification::Closing));
+            // Leave x.com before the native request. The pending session is
+            // never an identity and is never written to the account vault.
+            if login::upgrade_home()
+                && let Err(e) = login::remember()
+            {
+                return self.fail_web(e.to_string());
+            }
+            self.browser.handoff.replace(true);
             self.verifying.replace(Some(session.clone()));
-            let closed = login::close().await;
-            if !self.web_current(serial) {
-                return;
-            }
-            match closed {
-                Ok(()) => self.check_account(session),
-                Err(e) => self.fail_web(e.to_string()),
-            }
+            self.load_first_home(session);
         });
     }
 
@@ -392,11 +410,11 @@ impl Store {
             && matches!(self.web_state.get(), WebState::RetryCheck(_))
             && let Some(session) = self.verifying.get()
         {
-            self.check_account(session);
+            self.load_first_home(session);
         }
     }
 
-    fn check_account(self, session: Rc<Session>) {
+    fn load_first_home(self, session: Rc<Session>) {
         let serial = self.login_serial.get();
         self.web_state.set(WebState::Verifying(Verification::Home));
         self.task(async move {
@@ -405,40 +423,172 @@ impl Store {
                     self.web_state.set(WebState::Verifying(step));
                 }
             };
-            let result = session.verify(report).await;
+            let result = session.first_home(report).await;
             if !self.web_current(serial) {
                 return;
             }
             match result {
-                Ok(account) => {
-                    report(Verification::Saving);
-                    let saved = self
-                        .auth
-                        .connect(account, || self.web_current(serial))
-                        .await;
-                    if !self.web_current(serial) {
-                        return;
-                    }
-                    match saved {
-                        Ok(()) => {
-                            self.verifying.replace(None);
-                            self.connected(false);
-                        }
-                        Err(e) => self.fail_web(e.to_string()),
-                    }
-                }
+                Ok(page) => self.start_home(page, session),
+                Err(Error::Expired) => self.leave_native(true),
                 Err(e) => {
                     let WebState::Verifying(step) = self.web_state.get() else {
                         return;
                     };
                     let message = step.interruption(&e);
-                    if matches!(e, Error::Timeout | Error::Connection | Error::Unavailable) {
+                    if matches!(
+                        e,
+                        Error::Timeout
+                            | Error::Connection
+                            | Error::Unavailable
+                            | Error::RateLimited
+                    ) {
                         self.web_state.set(WebState::RetryCheck(message));
                     } else {
-                        self.fail_web(message);
+                        self.native_failure("Couldn’t load Home", message);
                     }
                 }
             }
         });
+    }
+
+    fn start_home(self, page: Page, session: Rc<Session>) {
+        // A real, decoded Home page is sufficient for reading. Never show
+        // preview data, infer a viewer from a post, or reload page one.
+        if self.prefs.with(|p| p.preview) {
+            self.settings(|p| p.preview = false);
+        }
+        self.inbox.set(false);
+        self.profile_state.set(Some(ProfileState::Checking));
+        self.reset(User::default(), Vec::new());
+        self.merge(Feed::Home, page, false);
+        self.mode.set(Mode::Browsing);
+        self.confirm_profile(session);
+    }
+
+    fn current_home(self, serial: u64) -> bool {
+        self.login_serial.get() == serial && self.read_only()
+    }
+
+    pub fn retry_profile(self) {
+        if matches!(self.profile_state.get(), Some(ProfileState::Retry(_)))
+            && let Some(session) = self.verifying.get()
+        {
+            self.profile_state.set(Some(ProfileState::Checking));
+            self.confirm_profile(session);
+        }
+    }
+
+    fn confirm_profile(self, session: Rc<Session>) {
+        let serial = self.login_serial.get();
+        self.task(async move {
+            let result = session.verify().await;
+            if !self.current_home(serial) {
+                return;
+            }
+            let account = match result {
+                Ok(account) => account,
+                Err(Error::Expired | Error::Cancelled) => return self.leave_native(true),
+                Err(
+                    e @ (Error::Connection
+                    | Error::Timeout
+                    | Error::Unavailable
+                    | Error::RateLimited),
+                ) => {
+                    self.profile_state
+                        .set(Some(ProfileState::Retry(e.to_string())));
+                    return;
+                }
+                // A profile-only refusal doesn't invalidate the Home page
+                // that X already returned. Never retry the refused operation.
+                Err(
+                    e @ Error::Website {
+                        status: 403,
+                        code: None,
+                    },
+                ) => {
+                    self.profile_state
+                        .set(Some(ProfileState::Limited(e.to_string())));
+                    return;
+                }
+                // A verification challenge, redirect or malformed identity
+                // must not be accepted as a signed-in account.
+                Err(e) => {
+                    self.native_failure(
+                        "Couldn’t confirm your profile",
+                        format!("{e} Check x.com for verification prompts."),
+                    );
+                    return;
+                }
+            };
+            // Remove the temporary WebView session before persisting the
+            // confirmed account. Cancelling the handoff invalidates both.
+            let cleared = login::close().await;
+            if !self.current_home(serial) {
+                return;
+            }
+            if let Err(e) = cleared {
+                return self.native_failure("Couldn’t close sign-in", e.to_string());
+            }
+            self.browser.handoff.replace(false);
+            let me = account.me.clone();
+            let saved = self
+                .auth
+                .connect(account, || self.current_home(serial))
+                .await;
+            if !self.current_home(serial) {
+                return;
+            }
+            if let Err(e) = saved {
+                return self.native_failure("Couldn’t save your account", e.to_string());
+            }
+            self.verifying.replace(None);
+            self.me.set(me);
+            self.profile_state.set(None);
+            // A reader may already have opened a post or author. Fetch the
+            // details they requested, leaving their place on Home intact.
+            if matches!(self.key(), Feed::Replies(_) | Feed::Profile(_)) {
+                self.load(false);
+            }
+        });
+    }
+
+    fn discard_pending(self) {
+        self.login_serial.with(|serial| *serial += 1);
+        if let Some(session) = self.verifying.replace(None) {
+            session.revoke();
+        }
+        if self.read_only() {
+            self.profile_state.set(None);
+            self.reset(sample::guest(), Vec::new());
+            self.mode.set(Mode::Welcome);
+        }
+    }
+
+    fn native_failure(self, title: &'static str, message: String) {
+        self.discard_pending();
+        self.web_state.set(WebState::Failed(title, message));
+        self.panel.set(Some(Panel::WebLogin));
+    }
+
+    pub(super) fn leave_native(self, expired: bool) {
+        self.discard_pending();
+        self.stop_web();
+        self.panel.set(None);
+        if expired {
+            self.notify(Error::Expired.to_string());
+        }
+    }
+
+    pub fn continue_on_site(self) {
+        if !self.browser.handoff.get()
+            || matches!(self.profile_state.get(), Some(ProfileState::Checking))
+        {
+            return;
+        }
+        if let Err(e) = login::remember() {
+            return self.notify(e.to_string());
+        }
+        self.discard_pending();
+        self.open_site();
     }
 }

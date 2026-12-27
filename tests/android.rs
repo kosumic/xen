@@ -937,19 +937,23 @@ fn normal_sign_in_needs_no_developer_setup_and_can_be_cancelled() -> Result<(), 
 }
 
 #[test]
-fn typing_gives_the_hosted_form_room_and_hides_reload_and_session_check() -> Result<(), String> {
+fn typing_gives_the_hosted_form_room_and_hides_reload_and_the_footer() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Native sign-in (experimental)")?;
-    app.wait_for("Check sign-in")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     app.set_environment("keyboard opens", |env| env.keyboard_height = Points(320.))?;
     app.wait_for("Hide keyboard")?;
-    assert!(!app.screen().texts().contains(&"Check sign-in"));
+    assert!(
+        !app.screen()
+            .texts()
+            .contains(&"Sign in on X. Home opens automatically.")
+    );
     assert!(!app.screen().texts().contains(&"Reload"));
     app.press("Hide keyboard")?;
     app.set_environment("keyboard closes", |env| env.keyboard_height = Points(0.))?;
     app.wait_for("Reload")?;
-    app.wait_for("Check sign-in")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     assert!(network.requests().is_empty());
     assert!(app.screen().opened_urls().is_empty());
     Ok(())
@@ -959,19 +963,19 @@ fn typing_gives_the_hosted_form_room_and_hides_reload_and_session_check() -> Res
 fn incomplete_sign_in_stays_open_across_network_changes() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Native sign-in (experimental)")?;
-    app.wait_for("Check sign-in")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     assert!(!app.screen().texts().contains(&"Continue"));
-    app.press("Check sign-in")?;
+    assert!(app.screen().id("label:Check sign-in").is_err());
     app.wait(Duration::from_secs(12))?;
-    let incomplete = "Finish signing in on X above. If the form stalls, Reload starts over.";
+    let incomplete = "Sign in on X. Home opens automatically.";
     app.wait_for(incomplete)?;
     app.set_environment("disconnect", |env| env.network.kind = NetworkKind::None)?;
     app.wait_for("You’re offline. Reconnect to finish signing in.")?;
     app.set_environment("reconnect", |env| env.network.kind = NetworkKind::Wifi)?;
     app.wait_for(incomplete)?;
     app.press("label:Reload sign-in")?;
-    app.wait_for("Sign in above. Xen saves your session on this device.")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     app.press("label:Close")?;
     app.wait_for("Explore offline")?;
     assert!(network.requests().is_empty());
@@ -983,14 +987,14 @@ fn incomplete_sign_in_stays_open_across_network_changes() -> Result<(), String> 
 fn slow_sign_in_stays_open_and_reload_keeps_the_original_deadline() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Native sign-in (experimental)")?;
+    app.press("Sign in with X")?;
     app.wait_for("Loading x.com…")?;
     app.wait(Duration::from_secs(9))?;
     app.wait_for("X is still loading. You can wait or reload.")?;
     app.wait(Duration::from_secs(40))?;
     app.press("label:Reload sign-in")?;
-    app.press("Check sign-in")?;
-    app.wait_for("Finish signing in on X above. If the form stalls, Reload starts over.")?;
+    assert!(app.screen().id("label:Check sign-in").is_err());
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     app.wait(Duration::from_secs(552))?;
     app.wait_for("Sign-in timed out. Start again.")?;
     app.press("Try again")?;

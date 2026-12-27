@@ -1,5 +1,73 @@
 use super::*;
+use crate::store::ProfileState;
 use nsh_base::input;
+
+/// Keep the shape and spacing of the native timeline while the first page
+/// loads. No placeholder is a post or an available account action.
+pub fn opening(s: Store, status: &'static str) -> View {
+    let long = signal(false);
+    set_timeout(std::time::Duration::from_secs(10), move || long.set(true));
+    let line = |width| view().h(px(12.)).w(relative(width)).bg(SOFT).rounded_full();
+    view()
+        .flex_1()
+        .child(
+            rule()
+                .h(px(53.))
+                .justify_center()
+                .items_center()
+                .child(icon(Icon::X, 27.)),
+        )
+        .child(
+            row()
+                .px_4()
+                .h(px(48.))
+                .gap_3()
+                .child(label(status, 14., MUTED).flex_1())
+                .child(
+                    button("Cancel", move || s.close())
+                        .h_full()
+                        .justify_center()
+                        .child(bold("Cancel", 15.).text_color(BLUE)),
+                ),
+        )
+        .child(when(
+            move || long.get(),
+            move || {
+                rule().px_4().pb_3().child(
+                    button("Use x.com in Xen", move || s.continue_on_site())
+                        .min_h(px(42.))
+                        .justify_center()
+                        .child(bold("Use x.com in Xen", 15.).text_color(BLUE)),
+                )
+            },
+        ))
+        .child(
+            view().flex_1().overflow_hidden().children(
+                [0.63, 0.8, 0.52, 0.68, 0.45]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, width)| {
+                        rule()
+                            .flex_row()
+                            .gap(px(10.))
+                            .p_4()
+                            .child(view().w(px(42.)).h(px(42.)).rounded_full().bg(SOFT))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .gap_2()
+                                    .child(line(0.48))
+                                    .child(line(0.94))
+                                    .child(line(width))
+                                    .child((i % 2 == 0).then(|| {
+                                        view().h(px(145.)).mt_1().rounded(px(15.)).bg(SOFT)
+                                    }))
+                                    .child(line(0.31).mt_2()),
+                            )
+                    }),
+            ),
+        )
+}
 
 pub fn tab(
     title: &'static str,
@@ -96,7 +164,7 @@ fn header(s: Store, key: &Feed) -> View {
         .child(icon(Icon::Back, 24.))
     } else {
         button("Account menu", move || s.panel.set(Some(Panel::Account)))
-            .child(avatar(&s.me.get(), 32.))
+            .child(dynamic(move || avatar(&s.me.get(), 32.)))
     });
     bar = match key {
         Feed::Home => bar.child(
@@ -215,6 +283,13 @@ fn empty(s: Store) -> View {
         return retry(s);
     }
     let key = s.key();
+    if s.read_only() && matches!(&key, Feed::Replies(_) | Feed::Profile(_)) {
+        return view().p_5().child(label(
+            "Only Home is available until X confirms your profile.",
+            15.,
+            MUTED,
+        ));
+    }
     let loading = s.loading.get();
     let title = if loading {
         "Loading…"
@@ -331,7 +406,7 @@ fn connect_inbox(s: Store) -> View {
                 if live {
                     s.login(s.client_id(), true);
                 } else {
-                    s.open_site();
+                    s.native_login();
                 }
             })
             .min_h(px(44.)),
@@ -460,20 +535,23 @@ fn content(s: Store, key: &Feed) -> View {
     ));
     let mut content = swipe(s).flex_1().min_h_0().child(list);
     if !inbox {
-        content = content.child(
-            button("Compose", move || s.compose(s.route.get().parent, false))
-                .absolute()
-                .right(px(18.))
-                .bottom(px(18.))
-                .w(px(58.))
-                .h(px(58.))
-                .rounded_full()
-                .bg(BLUE)
-                .items_center()
-                .justify_center()
-                .shadow_md()
-                .child(Icon::Plus.draw(30., WHITE, false)),
-        );
+        content = content.child(when(
+            move || !s.read_only(),
+            move || {
+                button("Compose", move || s.compose(s.route.get().parent, false))
+                    .absolute()
+                    .right(px(18.))
+                    .bottom(px(18.))
+                    .w(px(58.))
+                    .h(px(58.))
+                    .rounded_full()
+                    .bg(BLUE)
+                    .items_center()
+                    .justify_center()
+                    .shadow_md()
+                    .child(Icon::Plus.draw(30., WHITE, false))
+            },
+        ));
     }
     content
 }
@@ -486,7 +564,39 @@ pub fn screen(s: Store) -> impl IntoElement {
             .flex_1()
             .min_h_0()
             .child(header(s, &key))
+            .child((key == Feed::Home).then(|| {
+                dynamic(move || {
+                    s.profile_state.get().map(|state| {
+                        let title = match state {
+                            ProfileState::Checking => "Confirming your profile with X…",
+                            _ => "Read-only Home",
+                        };
+                        rule()
+                            .flex_row()
+                            .items_center()
+                            .px_4()
+                            .min_h(px(38.))
+                            .gap_2()
+                            .child(label(title, 14., MUTED).flex_1())
+                            .child(match state {
+                                ProfileState::Retry(_) => {
+                                    button("Retry check", move || s.retry_profile())
+                                        .min_h(px(38.))
+                                        .justify_center()
+                                        .child(bold("Retry check", 14.).text_color(BLUE))
+                                }
+                                ProfileState::Limited(_) => {
+                                    button("Details", move || s.panel.set(Some(Panel::Account)))
+                                        .min_h(px(38.))
+                                        .justify_center()
+                                        .child(bold("Details", 14.).text_color(BLUE))
+                                }
+                                ProfileState::Checking => view(),
+                            })
+                    })
+                })
+            }))
             .child(content(s, &key))
-            .child(bottom(s, &key))
+            .child(when(move || !s.read_only(), move || bottom(s, &key)))
     })
 }

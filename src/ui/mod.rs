@@ -135,7 +135,7 @@ fn welcome(s: Store) -> View {
                             .pb(px(28.))
                             .gap(px(14.))
                             .child(
-                                button("Sign in with X", move || s.open_site())
+                                button("Sign in with X", move || s.native_login())
                                     .items_center()
                                     .justify_center()
                                     .h(px(50.))
@@ -144,7 +144,7 @@ fn welcome(s: Store) -> View {
                                     .child(bold("Sign in with X", 17.).text_color(BG)),
                             )
                             .child(center().child(label(
-                                "x.com in Xen · Local ad filtering",
+                                "Native timeline · Local ad filtering",
                                 14.,
                                 MUTED,
                             )))
@@ -163,15 +163,10 @@ fn welcome(s: Store) -> View {
                                     .gap(px(8.))
                                     .mt(px(14.))
                                     .child(
-                                        button("Native sign-in (experimental)", move || {
-                                            s.native_login()
-                                        })
-                                        .min_h(px(44.))
-                                        .justify_center()
-                                        .child(
-                                            bold("Native sign-in (experimental)", 15.)
-                                                .text_color(BLUE),
-                                        ),
+                                        button("Use x.com in Xen", move || s.open_site())
+                                            .min_h(px(44.))
+                                            .justify_center()
+                                            .child(bold("Use x.com in Xen", 15.).text_color(BLUE)),
                                     )
                                     .child(label("Xen · Independent X client", 14., MUTED))
                                     .child(crate::auth::DEVELOPER_SIGN_IN.then(|| {
@@ -219,6 +214,7 @@ pub fn root() -> View {
                     .left(px(20.))
                     .right(move || {
                         let compose_visible = s.mode.get() == Mode::Browsing
+                            && !s.read_only()
                             && s.panel.get().is_none()
                             && s.key() != Feed::Inbox;
                         px(if compose_visible { 90. } else { 20. })

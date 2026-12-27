@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     auth::CALLBACK,
     site::login as website,
-    store::{Theme, WebState},
+    store::{ProfileState, Theme, WebState},
 };
 use nsh_base::input;
 use nsh_core::WebLoad;
@@ -43,6 +43,37 @@ fn heading(s: Store, title: &'static str) -> View {
 }
 
 fn account(s: Store) -> View {
+    if let Some(state) = s.profile_state.get() {
+        let message = match &state {
+            ProfileState::Checking => "Confirming your profile with X…".to_owned(),
+            ProfileState::Retry(detail) | ProfileState::Limited(detail) => {
+                format!("Xen couldn’t confirm your profile. {detail} You can still read Home.")
+            }
+        };
+        return view().flex_1().child(
+            scroll()
+                .flex_1()
+                .child(
+                    view()
+                        .p_5()
+                        .gap_3()
+                        .child(icon(Icon::X, 30.))
+                        .child(bold("Read-only Home", 21.))
+                        .child(label(message, 15., MUTED).line_height(px(21.)))
+                        .child(matches!(state, ProfileState::Retry(_)).then(|| {
+                            primary("Retry check", move || s.retry_profile()).self_start()
+                        })),
+                )
+                .child(option("Timeline settings", Icon::Sliders, move || {
+                    s.panel.set(Some(Panel::Settings))
+                }))
+                .child(
+                    (state != ProfileState::Checking)
+                        .then(|| option("Use x.com in Xen", Icon::X, move || s.continue_on_site())),
+                )
+                .child(option("Sign out", Icon::Close, move || s.logout(false))),
+        );
+    }
     let live = s.live();
     view().flex_1().child(
         scroll()
@@ -59,7 +90,7 @@ fn account(s: Store) -> View {
             .child(if live {
                 option("Sign out", Icon::X, move || s.logout(false))
             } else {
-                option("Sign in with X", Icon::X, move || s.open_site())
+                option("Sign in with X", Icon::X, move || s.native_login())
             })
             .child(
                 (!live)
@@ -144,12 +175,8 @@ fn settings(s: Store) -> View {
         .child(rule().my(px(10.)))
         .child(theme)
         .child(label(hint, 14., MUTED).line_height(px(20.)).p_5())
-        .child((!s.live()).then(|| option("Sign in with X", Icon::X, move || s.open_site())))
-        .child((!s.live()).then(|| {
-            option("Native sign-in (experimental)", Icon::Home, move || {
-                s.native_login()
-            })
-        }))
+        .child((!s.live()).then(|| option("Sign in with X", Icon::X, move || s.native_login())))
+        .child((!s.live()).then(|| option("Use x.com in Xen", Icon::Home, move || s.open_site())))
         .child((!s.live() && crate::auth::DEVELOPER_SIGN_IN).then(|| {
             option("Developer sign-in", Icon::Sliders, move || {
                 s.login(s.client_id(), false)
@@ -281,9 +308,12 @@ fn web_progress(progress: Signal<Option<i32>>) -> View {
     ))
 }
 
-fn web_failure(s: Store, message: String, retry_check: bool) -> View {
+fn web_failure(s: Store, title: &'static str, message: String, retry_check: bool) -> View {
+    let handoff = s.browser.handoff.get();
     let retry = if retry_check {
         primary("Retry check", move || s.retry_check())
+    } else if handoff {
+        primary("Use x.com in Xen", move || s.continue_on_site())
     } else if s.browser.hosted.get() {
         primary("Try again", move || s.open_site())
     } else {
@@ -293,14 +323,7 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
         .flex_1()
         .p_6()
         .gap_4()
-        .child(bold(
-            if retry_check {
-                "Couldn’t connect to X"
-            } else {
-                "Couldn’t finish sign-in"
-            },
-            24.,
-        ))
+        .child(bold(title, 24.))
         .child(label(message, 16., MUTED).line_height(px(23.)))
         .child(retry_check.then(|| {
             label(
@@ -311,12 +334,20 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
             .line_height(px(21.))
         }))
         .child(retry.self_start().min_h(px(44.)))
-        .child((!s.browser.hosted.get() && !retry_check).then(|| {
-            button("Use x.com in Xen", move || s.open_site())
+        .child((handoff && retry_check).then(|| {
+            button("Use x.com in Xen", move || s.continue_on_site())
                 .min_h(px(44.))
                 .justify_center()
                 .child(bold("Use x.com in Xen", 16.).text_color(BLUE))
         }))
+        .child(
+            (!handoff && !s.browser.hosted.get() && !retry_check).then(|| {
+                button("Use x.com in Xen", move || s.open_site())
+                    .min_h(px(44.))
+                    .justify_center()
+                    .child(bold("Use x.com in Xen", 16.).text_color(BLUE))
+            }),
+        )
         .child(
             button("Cancel", move || s.close())
                 .py_3()
@@ -339,10 +370,8 @@ fn sign_in_footer(s: Store) -> View {
                         "You’re offline. Reconnect to finish signing in."
                     } else if hosted {
                         "Sign in on x.com. Your timeline stays open here in Xen."
-                    } else if s.web_incomplete.get() {
-                        "Finish signing in on X above. If the form stalls, Reload starts over."
                     } else {
-                        "Sign in above. Xen saves your session on this device."
+                        "Sign in on X. Home opens automatically."
                     }
                 },
                 13.,
@@ -351,12 +380,6 @@ fn sign_in_footer(s: Store) -> View {
             .line_height(px(17.))
             .flex_1(),
         )
-        .child((!hosted).then(|| {
-            button("Check sign-in", move || s.web_continue(false))
-                .justify_center()
-                .min_h(px(44.))
-                .child(bold("Check sign-in", 15.).text_color(BLUE))
-        }))
 }
 
 fn sign_in_action(s: Store, browser: ElementRef) -> View {
@@ -377,7 +400,6 @@ fn sign_in_action(s: Store, browser: ElementRef) -> View {
                     return;
                 }
                 dismiss_keyboard();
-                s.web_incomplete.set(false);
                 // Always open the public login URL with a new GET. Never
                 // resubmit a form or replay a verification redirect.
                 browser.load(WebLoad::new(website::URL, vec![]).unwrap());
@@ -446,10 +468,17 @@ fn web_login(s: Store) -> View {
     let browser = s.browser.view;
     let header =
         when(move || s.browser.browsing.get(), move || site_header(s)).otherwise(move || {
-            heading(s, "Sign in · x.com").child(when(
-                move || s.web_state.get() == WebState::Ready,
-                move || sign_in_action(s, browser),
-            ))
+            when(
+                move || {
+                    !matches!(s.web_state.get(), WebState::Verifying(_)) && !s.browser.handoff.get()
+                },
+                move || {
+                    heading(s, "Sign in · x.com").child(when(
+                        move || s.web_state.get() == WebState::Ready,
+                        move || sign_in_action(s, browser),
+                    ))
+                },
+            )
         });
     let page = dynamic(move || match s.web_state.get() {
         WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
@@ -458,7 +487,7 @@ fn web_login(s: Store) -> View {
             let progress = watch_sign_in(s, browser);
             // Honor the site's cache headers so a retry can reuse X's
             // scripts. Sign-in data is cleared separately in site::login.
-            let initial = if s.browser.browsing.get_untracked() {
+            let initial = if website::saved() {
                 website::HOME
             } else {
                 website::URL
@@ -521,24 +550,9 @@ fn web_login(s: Store) -> View {
                     move || sign_in_footer(s),
                 ))
         }
-        WebState::Verifying(step) => {
-            let seconds = signal(0u32);
-            set_interval(Duration::from_secs(1), move || seconds.update(|n| *n += 1));
-            center()
-                .flex_1()
-                .px_4()
-                .gap_4()
-                .child(icon(Icon::X, 36.))
-                .child(bold("Checking your account…", 19.))
-                .child(label(step.description(), 16., MUTED))
-                .child(when(
-                    move || seconds.get() >= 10,
-                    move || label(move || format!("{}s elapsed", seconds.get()), 14., MUTED),
-                ))
-                .child(primary("Cancel", move || s.close()))
-        }
-        WebState::RetryCheck(message) => web_failure(s, message, true),
-        WebState::Failed(message) => web_failure(s, message, false),
+        WebState::Verifying(step) => timeline::opening(s, step.description()),
+        WebState::RetryCheck(message) => web_failure(s, "Couldn’t load Home", message, true),
+        WebState::Failed(title, message) => web_failure(s, title, message, false),
     });
     view()
         .flex_1()
@@ -751,20 +765,24 @@ fn menu(s: Store, post: Rc<Post>) -> View {
                 .bg(LINE)
                 .rounded_full(),
         )
-        .child(option(
-            if post.reposted {
-                "Undo repost"
-            } else {
-                "Repost"
-            },
-            Icon::Repost,
-            move || {
-                s.close();
-                s.toggle(repost.clone(), Action::Repost);
-            },
-        ))
-        .child(option("Quote", Icon::Reply, move || {
-            s.compose(Some(quote.clone()), true)
+        .child((!s.read_only()).then(|| {
+            option(
+                if post.reposted {
+                    "Undo repost"
+                } else {
+                    "Repost"
+                },
+                Icon::Repost,
+                move || {
+                    s.close();
+                    s.toggle(repost.clone(), Action::Repost);
+                },
+            )
+        }))
+        .child((!s.read_only()).then(|| {
+            option("Quote", Icon::Reply, move || {
+                s.compose(Some(quote.clone()), true)
+            })
         }))
         .child(option(
             if live { "Copy post link" } else { "Copy text" },

@@ -26,6 +26,37 @@ fn action(
 }
 
 fn actions(s: Store, post: &Rc<Post>, large: bool) -> View {
+    if s.read_only() {
+        let share = post.clone();
+        return row()
+            .justify_between()
+            .items_center()
+            .mt(px(2.))
+            .children(
+                [
+                    (Icon::Reply, post.replies),
+                    (Icon::Repost, post.reposts),
+                    (Icon::Heart, post.likes),
+                    (Icon::Stats, post.views),
+                ]
+                .into_iter()
+                .map(|(glyph, n)| {
+                    row()
+                        .items_center()
+                        .gap_1()
+                        .child(glyph.draw(17., MUTED, false))
+                        .child((n > 0).then(|| label(count(n), 12.5, MUTED).number_of_lines(1)))
+                }),
+            )
+            .child(action(
+                "Share post",
+                Icon::Share,
+                0,
+                MUTED,
+                false,
+                move || s.share(&share),
+            ));
+    }
     let reply = post.clone();
     let repost = post.clone();
     let like = post.clone();
@@ -300,7 +331,7 @@ pub fn post_row(s: Store, post: Rc<Post>, large: bool) -> View {
 pub fn follow(s: Store, user: &User) -> impl IntoElement {
     let user = user.clone();
     dynamic(move || {
-        if s.me.with(|me| me.id == user.id) {
+        if s.read_only() || s.me.with(|me| me.id == user.id) {
             return None;
         }
         let status = s.relationship(&user);

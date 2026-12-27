@@ -203,6 +203,9 @@ impl Store {
     }
 
     pub fn follow(self, user: &User) {
+        if self.read_only() {
+            return;
+        }
         let id = user.id.clone();
         if self.me.with(|me| me.id == id)
             || !self.cache.with(|cache| cache.following.insert(id.clone()))
@@ -286,6 +289,9 @@ impl Store {
     }
 
     pub fn toggle(self, post: Rc<Post>, action: Action) {
+        if self.read_only() {
+            return;
+        }
         let key = (post.id.clone(), action);
         if !self.cache.with(|c| c.busy.insert(key.clone())) {
             return;

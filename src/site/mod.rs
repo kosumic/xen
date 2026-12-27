@@ -28,12 +28,10 @@ use operations::Catalog;
 /// Coarse progress only. No URLs, request headers or response text reach the UI.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Verification {
-    Closing,
     Home,
     Download,
     Reading,
-    Viewer,
-    Saving,
+    Timeline,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -116,14 +114,10 @@ impl Session {
         })
     }
 
-    pub async fn verify(self: Rc<Self>, report: impl Fn(Verification)) -> Result<Account> {
+    pub async fn verify(self: Rc<Self>) -> Result<Account> {
         let data = self
-            .query_with_progress("Viewer", json!({"withCommunitiesMemberships":true}), &report)
-            .await
-            .map_err(|error| match error {
-                Error::Expired => Error::from("X didn’t authorize this session for Xen. A website login alone may not grant access."),
-                other => other,
-            })?;
+            .query("Viewer", json!({"withCommunitiesMemberships":true}))
+            .await?;
         // Only X's authenticated viewer identifies the account. No identity
         // supplied by a web message, deep link or local cookie is trusted.
         let me = decode::user(&data["viewer"]["user_results"]["result"]).ok_or_else(|| {

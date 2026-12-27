@@ -2,35 +2,41 @@
 
 Xen is an independent ARM64 Android client for X, built in Rust with [Native Shell 0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1). It installs as `dev.kosumi.xen`. Android builds use X’s own sign-in page and require no developer registration, client ID or API credits.
 
-## Sign in with X
+## Native Home
 
-1. Choose **Sign in with X** and enter your account details on X’s page. Complete any verification X requests. Navigation stays on `https://x.com`, so external sign-in providers may be unavailable.
-2. When X opens Home, Xen keeps that page and its session in the same Android WebView. X controls the account, timeline and actions. Xen never sends a separate profile request in this mode.
-3. Tap **Read natively** on Home to display the currently loaded posts in a native Rust list. Tap a post to open it on x.com. Use Back or **Continue on x.com** to return to the timeline. Scroll on X for more posts and open the reader again when ready.
-4. **Sign out** in the Xen toolbar clears the local site session. Use X’s own account settings to revoke a session on the server.
+Choose **Sign in with X**. Enter your account details and complete verification on X’s page. Xen closes the page when X reaches Home and provides a session. **Following** opens automatically. The app also tries native Home once for website sessions saved by Xen 0.3.0.
 
-The reader works on the Home timeline. It uses a snapshot of up to 32 rendered articles. It can miss quotes, videos, cards and text that X has truncated. It never scrolls or clicks on your behalf. Replies, likes, posting and other account changes stay on X’s page. The reader clears its list when you close it.
+Xen draws posts, photos, threads and the navigation controls in Rust. Swipe between **For you** and **Following**, pull down to refresh, or scroll for older posts. Tap the top-left avatar to reach your account menu. **Timeline settings** controls muted words, hidden posts, reposts and appearance.
 
-Xen hides marked promotions and common sponsorship disclosures locally. The website still loads its own resources. The filter can miss unlabeled promotions or hide posts discussing disclosures, and changes to X’s markup can affect both filtering and reading. The reader also applies the muted words and hidden posts from Xen’s timeline settings.
+The native client uses the website session approach of [MaterialX](https://github.com/Grabstertv/MaterialX). X can change or refuse its undocumented website requests at any time. Signing in on X does not guarantee native access.
 
-If sign-in loads slowly, the percentage shows Android’s page-loading estimate. X may still be preparing the form once it disappears. **Hide keyboard** makes room for X’s controls. **Reload** reopens the public login URL and discards unfinished entries. The ten-minute sign-in deadline ends once you reach Home.
+| Response from X | What Xen does |
+| --- | --- |
+| Home loads | Shows the first page immediately, then asks X to identify the signed-in account. |
+| Profile confirmed | Enables account actions without reloading Home. Saves the verified account in the Android Keystore-backed vault. |
+| Profile alone receives HTTP 403 with no X error code | Keeps the permitted timeline read-only. **Details** explains the refusal. Further Home pages and the other tab still require successful responses from X. |
+| Network interruption | Offers **Retry check**. A profile retry leaves the posts and active tab in place. |
+| Home refused or verification required | Stops the native attempt. **Use x.com in Xen** can return to the website with its existing session if X still accepts it. |
+| Session expired | Clears the account and returns to sign-in. |
 
-## Other timelines
+The verified native client includes profiles, search, bookmarks, mentions, a photo viewer and a composer. Live account changes require confirmation from X. Private conversations open in X Chat.
 
-- **Native sign-in (experimental)** opens the experimental, fully native client. It follows the website-session approach of [MaterialX](https://github.com/Grabstertv/MaterialX). After signing in on x.com this mode asks X to authorize a separate native profile request. X can refuse that request even when website login succeeds. If the profile check reports HTTP 403, choose **Use x.com in Xen**. A temporary network failure offers **Retry check**. Xen never falls back to the developer API.
-- **Explore offline** opens a separate native example timeline with fictional accounts. Posts, photos and reactions there stay on the device. Tap the top-left avatar to exit the preview. Xen never substitutes sample posts for a failed account request.
+## Website and offline options
 
-The fully native client and offline preview have separate **Following** and **For you** tabs, search, profiles, threads, a photo viewer, bookmarks and a composer. Live actions require confirmation from X. In the preview, **For you** sorts the same posts by likes and reposts. **Timeline settings** controls hidden posts, muted words, reposts and appearance.
+- **Use x.com in Xen** keeps X’s website open. This explicit choice persists across restarts and makes no separate native account requests. **Read natively** on the website captures up to 32 currently rendered Home posts for a local reading view. Some quotes, cards, videos and long posts may be incomplete. Tap a post to open it on X. Back or **Continue on x.com** returns to the website.
+- **Explore offline** uses fictional accounts and sample posts. Posts, photos and reactions stay on the device. **For you** ranks those sample posts by likes and reposts. The avatar menu exits the preview. Xen never substitutes examples for a failed live feed.
+
+Xen filters marked promotions and common sponsorship disclosures locally. It can miss unlabeled promotions or hide posts discussing disclosures. Website filtering depends on X’s markup and does not stop the site loading its own resources.
 
 <img src="docs/welcome.png" alt="Xen sign-in options" width="220"> <img src="docs/following-light.png" alt="Native timeline in light mode" width="220"> <img src="docs/following-dark.png" alt="Native timeline in dark mode" width="220">
 
 ## Session privacy
 
-- Type passwords and verification codes only into X’s page. Xen never reads those fields or imports other browsers’ cookies. Android screenshot protection covers this WebView.
-- For **Sign in with X**, Android WebView manages the website’s cookies, storage and HTTP cache inside Xen. The app stores a marker to reopen Home. It clears unfinished sign-ins on cancellation or recovery. The website may require you to sign in again.
-- Local page helpers hide labeled promotions and read rendered Home articles on request. They do not intercept network traffic. The native reader can load public images from `pbs.twimg.com` and opens validated X post links.
-- **Native sign-in (experimental)** uses a separate experimental session. It clears the temporary WebView, keeps the pending session in memory during account verification and uses [NSH secure storage](https://github.com/SuperNSH/secure-storage) with Android Keystore after successful verification. Requests do not follow redirects. A denial, cancellation or timeout discards the pending grant.
-- The Android build has no developer sign-in, OAuth callback registration or native network permission for `api.x.com`. X’s own website makes its normal requests. Xen keeps its own app identity and honors X’s access checks.
+- Type passwords and verification codes only into X’s page. Xen never reads those fields or imports another browser’s cookies. Android screenshot protection covers the WebView. External login providers may be unavailable because navigation stays on x.com.
+- **Hide keyboard** makes room for X’s controls. **Reload** reopens the public login URL and discards unfinished entries. The page percentage is Android’s estimate. The sign-in screen times out after ten minutes.
+- During native sign-in the pending grant stays in memory. Xen retains its own WebView site data temporarily for a return to X and clears it before saving a verified account in [NSH secure storage](https://github.com/SuperNSH/secure-storage). No unverified native account is saved. Cancelling or signing out discards the pending grant.
+- In website mode, Android WebView manages first-party cookies, storage and cache. Local page helpers only filter promotions and read displayed Home articles on request. They do not intercept network traffic. **Sign out** clears the website session in Xen. Use X’s account settings to revoke a session on the server.
+- Xen uses its own app identity. Native website requests never follow redirects. The Android app has no developer sign-in, OAuth callback registration or native access to `api.x.com`. X’s website makes its own normal requests.
 
 ## Build and install
 
@@ -57,9 +63,9 @@ nix develop -c ./scripts/package-android.sh --out dist
 
 ## Development
 
-The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the native screens. [src/store/web.rs](src/store/web.rs) owns website lifecycles and navigation. [src/site](src/site) contains Android bindings, the native reader, local ad filtering and the optional native website transport.
+The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the native screens. [src/store/web.rs](src/store/web.rs) owns website lifecycles and navigation. [src/site](src/site) contains Android bindings, the native reader, local ad filtering and the native website transport.
 
-Run `cargo test --locked` and `nsh check` in the Nix shell. The host tests use NSH’s headless engine, in-memory storage and synthetic responses, including legacy OAuth fixtures. They cover session resumption, interrupted sign-in, expiry, local sign-out, filtering, denied profile requests and offline behavior. Open [tests/filter.html](tests/filter.html) in a browser to check promoted posts, ordinary posts with tracking elements and recycled rows. A live X account is only needed to check the actual signed-in service.
+Run `cargo test --locked` and `nsh check` in the Nix shell. The host tests use NSH’s headless engine, in-memory storage and synthetic responses, including legacy OAuth fixtures. They cover session resumption, interrupted sign-in, local sign-out, filtering, independent Home and profile responses, cancellation, expiry and offline behavior. Open [tests/filter.html](tests/filter.html) in a browser to check promoted posts, ordinary posts with tracking elements and recycled rows. A live X account is only needed to check the actual signed-in service.
 
 ## Sample photos
 

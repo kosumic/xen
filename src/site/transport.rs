@@ -14,7 +14,6 @@ use crate::{
 
 const ORIGIN: &str = "https://x.com";
 const AGENT: &str = concat!("Xen/", env!("CARGO_PKG_VERSION"), " (Android)");
-const LIMITED: &str = "X rate limit reached. Try again later.";
 const INVALID: &str = "X returned a response Xen couldn’t read.";
 // NSH's Android client already times out a stalled connection/read. These
 // are whole-response limits, including the transfer of the full body.
@@ -32,7 +31,7 @@ fn status(response: &HttpResponse) -> Result<()> {
     match response.status() {
         200..=299 => Ok(()),
         401 => Err(Error::Expired),
-        429 => Err(LIMITED.into()),
+        429 => Err(Error::RateLimited),
         404 | 422 => Err(operations::UNAVAILABLE.into()),
         status @ (300..=399 | 402 | 403) => {
             // A refusal may also carry an X error code. Ignore redirect
@@ -59,7 +58,7 @@ fn json_response(response: &HttpResponse) -> Result<Value> {
     let data: Value = serde_json::from_slice(&response.body).map_err(|_| Error::from(INVALID))?;
     if let Some(error) = data["errors"].as_array().and_then(|errors| errors.first()) {
         return Err(match error_code(error) {
-            Some(88) => LIMITED.into(),
+            Some(88) => Error::RateLimited,
             Some(89 | 353) => Error::Expired,
             Some(144) => "This post is unavailable.".into(),
             Some(187) => "X reports this post was already sent.".into(),
@@ -157,7 +156,7 @@ impl Session {
     async fn send(&self, req: HttpRequest, limit: Duration) -> Result<HttpResponse> {
         self.active()?;
         if self.retry_after.get() > now() {
-            return Err(LIMITED.into());
+            return Err(Error::RateLimited);
         }
         // Absolute origin plus slash. No user URLs, credential-bearing CDN
         // requests, automatic redirects, delegated signers or app bearer keys.
@@ -245,11 +244,11 @@ impl Session {
         operation
     }
 
-    async fn query(&self, name: &str, vars: Value) -> Result<Value> {
+    pub(super) async fn query(&self, name: &str, vars: Value) -> Result<Value> {
         self.query_with_progress(name, vars, &|_| {}).await
     }
 
-    pub(super) async fn query_with_progress(
+    async fn query_with_progress(
         &self,
         name: &str,
         vars: Value,
@@ -269,9 +268,9 @@ impl Session {
             HttpRequest::get(format!("{endpoint}?{params}"))
         };
         let limit = if name == "Viewer" {
-            report(Verification::Viewer);
             CHECK_TIMEOUT
         } else {
+            report(Verification::Timeline);
             REQUEST_TIMEOUT
         };
         let response = self
@@ -290,6 +289,19 @@ impl Session {
     }
 
     pub async fn page(&self, feed: &Feed, cursor: Option<&str>) -> Result<Page> {
+        self.page_with_progress(feed, cursor, &|_| {}).await
+    }
+
+    pub async fn first_home(&self, report: impl Fn(Verification)) -> Result<Page> {
+        self.page_with_progress(&Feed::Home, None, &report).await
+    }
+
+    async fn page_with_progress(
+        &self,
+        feed: &Feed,
+        cursor: Option<&str>,
+        report: &dyn Fn(Verification),
+    ) -> Result<Page> {
         let (operation, mut vars) = match feed {
             Feed::Home | Feed::ForYou => (
                 if *feed == Feed::Home {
@@ -334,7 +346,7 @@ impl Session {
         if let Some(cursor) = cursor {
             vars["cursor"] = json!(cursor);
         }
-        let data = self.query(operation, vars).await?;
+        let data = self.query_with_progress(operation, vars, report).await?;
         decode::timeline(&data, feed)
     }
 

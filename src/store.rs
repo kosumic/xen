@@ -20,7 +20,7 @@ mod actions;
 mod compose;
 mod web;
 pub use compose::Draft;
-pub use web::{Browser, WebState};
+pub use web::{Browser, ProfileState, WebState};
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
@@ -102,9 +102,9 @@ pub struct Store {
     pub signing: Signal<bool>,
     pub web_state: Signal<WebState>,
     pub web_reading: Stored<bool>,
-    pub web_incomplete: Signal<bool>,
     pub browser: Browser,
     verifying: Stored<Option<Rc<crate::site::Session>>>,
+    pub profile_state: Signal<Option<ProfileState>>,
     pub route: Signal<Route>,
     pub profile_tab: Signal<ProfileTab>,
     pub ranked: Signal<bool>,
@@ -139,9 +139,9 @@ impl Store {
             signing: signal(false),
             web_state: signal(WebState::Opening),
             web_reading: stored(false),
-            web_incomplete: signal(false),
             browser: Browser::new(),
             verifying: stored(None),
+            profile_state: signal(None),
             route: signal(Route::default()),
             profile_tab: signal(ProfileTab::default()),
             ranked: signal(false),
@@ -205,7 +205,11 @@ impl Store {
     }
 
     pub fn live(self) -> bool {
-        self.me.with(|me| me.id != "me")
+        self.read_only() || self.me.with(|me| me.id != "me")
+    }
+
+    pub fn read_only(self) -> bool {
+        self.profile_state.with(Option::is_some)
     }
 
     pub fn client_id(self) -> String {
@@ -247,7 +251,11 @@ impl Store {
         }
         if crate::site::login::saved() {
             self.mode.set(Mode::Welcome);
-            self.open_site();
+            if crate::site::login::upgrade_home() {
+                self.native_login();
+            } else {
+                self.open_site();
+            }
             return;
         }
         match self.auth.restore(&self.client_id()).await {
@@ -387,6 +395,10 @@ impl Store {
     }
 
     pub fn logout(self, expired: bool) {
+        if self.read_only() {
+            self.leave_native(expired);
+            return;
+        }
         self.serial.with(|s| *s += 1);
         self.login_serial.with(|s| *s += 1);
         self.task(async move {
@@ -560,10 +572,21 @@ impl Store {
     }
 
     pub fn load(self, append: bool) {
-        let Some(client) = Client::from_auth(self.auth) else {
-            return;
-        };
         let key = self.feed_key(&self.key());
+        // Before X confirms a viewer the only available reads are the two
+        // Home feeds. This path cannot construct an account or a write client.
+        let pending = if self.read_only() {
+            if !matches!(key, Feed::Home | Feed::ForYou) {
+                return;
+            }
+            self.verifying.get()
+        } else {
+            None
+        };
+        let client = Client::from_auth(self.auth);
+        if pending.is_none() && client.is_none() {
+            return;
+        }
         if matches!(&key, Feed::Search(q, _) if q.is_empty())
             || key == Feed::Inbox && !self.inbox.get()
         {
@@ -575,13 +598,33 @@ impl Store {
         }
         let request = self.serial.get();
         let account = self.auth.generation();
+        let login = self.login_serial.get();
         self.loading.set(true);
         self.error.set(String::new());
         self.task(async move {
-            let result = client.page(&key, next.as_deref()).await;
-            if !self.current_response(account, request, &result) {
+            let result = if let Some(session) = pending {
+                let result = session.page(&key, next.as_deref()).await;
+                // Verification can promote this same session while a page
+                // loads. A sign-out or a new sign-in always changes login.
+                if login != self.login_serial.get() {
+                    return;
+                }
+                if request != self.serial.get() {
+                    if matches!(result, Err(Error::Expired)) {
+                        self.logout(true);
+                    }
+                    return;
+                }
+                result
+            } else if let Some(client) = client {
+                let result = client.page(&key, next.as_deref()).await;
+                if !self.current_response(account, request, &result) {
+                    return;
+                }
+                result
+            } else {
                 return;
-            }
+            };
             match result {
                 Ok(mut page) => {
                     if next.is_some() && page.next == next {
@@ -676,6 +719,10 @@ impl Store {
     }
 
     pub fn tab(self, feed: Feed) {
+        if self.read_only() && feed != Feed::Home {
+            self.notify("Only Home is available until X confirms your profile.");
+            return;
+        }
         let current = self.key();
         let saved = self.cache.with(|cache| {
             // A tap on the navigation bar from a thread leaves its underlying tab.

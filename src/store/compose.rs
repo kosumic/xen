@@ -52,6 +52,9 @@ impl Draft {
 
 impl Store {
     pub fn compose(self, selected: Option<Rc<Post>>, quote: bool) {
+        if self.read_only() {
+            return;
+        }
         self.draft.clear(quote);
         self.selected.set(selected);
         self.panel.set(Some(Panel::Compose));
@@ -133,7 +136,7 @@ impl Store {
 
     pub fn publish(self) {
         let draft = self.draft;
-        if !draft.valid() {
+        if self.read_only() || !draft.valid() {
             return;
         }
         let serial = draft.serial.get();

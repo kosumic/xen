@@ -81,11 +81,15 @@ const VIEWER: &str = "GET https://x.com/i/api/graphql/sample_Viewer/Viewer*";
 const HTML: &str =
     r#"<script src="https://abs.twimg.com/responsive-web/client-web/main.demo.js"></script>"#;
 
-fn sign_in(
+fn sign_in(status: u16, viewer: Value, routes: Vec<(String, StubRoute)>) -> Result<App, String> {
+    start(native_routes(status, viewer, routes))
+}
+
+fn native_routes(
     status: u16,
     viewer: Value,
     mut routes: Vec<(String, StubRoute)>,
-) -> Result<App, String> {
+) -> Vec<(String, StubRoute)> {
     let script = [
         "Viewer", "HomeLatestTimeline", "HomeTimeline", "Bookmarks", "FavoriteTweet",
         "CreateTweet", "SearchTimeline", "NotificationsTimeline", "TweetDetail"
@@ -108,13 +112,13 @@ fn sign_in(
         route(SCRIPT, 200, &script),
         route(VIEWER, status, &viewer.to_string()),
     ]);
-    start(routes)
+    routes
 }
 
 fn start(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     let (mut app, network, storage) = open_login(routes)?;
-    set_page(login::URL, true);
-    app.press("Check sign-in")?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_millis(1050))?;
     Ok((app, network, storage))
 }
 
@@ -145,17 +149,17 @@ fn launch(
 fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     let (mut app, network, storage) = launch(MemoryStorage::new([]), routes, login::URL)?;
     app.wait_for("Sign in with X")?;
-    app.press("Native sign-in (experimental)")?;
-    app.wait_for("Check sign-in")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
     Ok((app, network, storage))
 }
 
 #[test]
-fn normal_login_keeps_x_open_without_a_profile_request_or_a_native_grant() -> Result<(), String> {
+fn website_choice_keeps_x_open_without_a_profile_request_or_a_native_grant() -> Result<(), String> {
     let routes = vec![route(HOME_PAGE, 200, HTML), route(VIEWER, 403, "denied")];
     let (mut app, network, storage) = launch(MemoryStorage::new([]), routes, login::URL)?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Use x.com in Xen")?;
     app.wait_for("Sign in on x.com. Your timeline stays open here in Xen.")?;
     assert!(!app.screen().texts().contains(&"Check sign-in"));
     set_page("https://x.com/account/access?next=/home", true);
@@ -208,7 +212,7 @@ fn normal_login_keeps_x_open_without_a_profile_request_or_a_native_grant() -> Re
 fn an_unfinished_or_expired_website_session_does_not_resume() -> Result<(), String> {
     let (mut app, _, storage) = launch(MemoryStorage::new([]), vec![], login::URL)?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Use x.com in Xen")?;
     app.wait_for("Reload")?;
     set_page("https://x.com.example.org/home", true);
     app.wait(Duration::from_secs(3))?;
@@ -216,7 +220,7 @@ fn an_unfinished_or_expired_website_session_does_not_resume() -> Result<(), Stri
     drop(app);
     let (mut app, network, storage) = launch(storage, vec![], login::URL)?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Use x.com in Xen")?;
     app.wait_for("Reload")?;
     set_page(login::HOME, true);
     app.wait(Duration::from_secs(2))?;
@@ -240,8 +244,8 @@ fn signing_out_after_entering_from_preview_never_displays_example_posts() -> Res
     app.wait_for("Explore offline")?;
     app.press("Explore offline")?;
     app.wait_for("Following")?;
-    app.press("label:Account menu")?;
-    app.press("Sign in with X")?;
+    app.press("label:Timeline settings")?;
+    app.press("Use x.com in Xen")?;
     app.wait_for("Reload")?;
     set_page(login::HOME, true);
     app.wait(Duration::from_secs(3))?;
@@ -314,6 +318,7 @@ fn account_sign_in_uses_native_timelines_and_keeps_session_on_device() -> Result
         ],
     )?;
     app.wait_for("From the people I follow")?;
+    app.wait_for("label:Compose")?;
     app.press("For you")?;
     app.wait_for("Recommended on X")?;
     assert!(!app.screen().texts().contains(&"From the people I follow"));
@@ -379,18 +384,23 @@ fn account_sign_in_uses_native_timelines_and_keeps_session_on_device() -> Result
 #[test]
 fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), String> {
     for (status, data) in [
-        (401, json!({})),
-        (403, json!({"message":"secret-response"})),
+        (
+            403,
+            json!({"errors":[{"code":326,"message":"secret-response"}]}),
+        ),
         (
             200,
             json!({"errors":[{"code":326,"message":"secret-response"}]}),
         ),
         (200, json!({"data":{"viewer":null}})),
         (302, json!({})),
-        (429, json!({})),
     ] {
-        let (mut app, network, _) = sign_in(status, data, vec![])?;
-        app.wait_for("Couldn’t finish sign-in")?;
+        let (mut app, network, _) = sign_in(
+            status,
+            data,
+            vec![route(HOME, 200, &feed(tweet("1", "Before challenge")))],
+        )?;
+        app.wait_for("Couldn’t confirm your profile")?;
         assert!(app.screen().id("label:Retry check").is_err());
         assert!(
             !app.screen()
@@ -400,7 +410,8 @@ fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), St
         );
         app.press("Cancel")?;
         app.wait_for("Explore offline")?;
-        assert_eq!(network.requests().len(), 3);
+        assert!(!app.screen().texts().contains(&"Before challenge"));
+        assert_eq!(network.requests().len(), 4);
     }
     Ok(())
 }
@@ -435,16 +446,23 @@ fn sign_in_distinguishes_redirects_refusals_and_website_errors() -> Result<(), S
             "X refused this request (HTTP 403)",
         ),
         (
+            HOME,
+            response(403, "private timeline"),
+            3,
+            "load your Following timeline",
+            "X refused this request (HTTP 403)",
+        ),
+        (
             VIEWER,
             response(403, r#"{"errors":[{"code":326,"message":"private"}]}"#),
-            3,
+            4,
             "confirm your profile",
             "X refused this request (HTTP 403, X code 326)",
         ),
         (
             VIEWER,
             response(200, r#"{"errors":[{"code":326,"message":"private"}]}"#),
-            3,
+            4,
             "confirm your profile",
             "X returned an error (HTTP 200, X code 326)",
         ),
@@ -454,14 +472,21 @@ fn sign_in_distinguishes_redirects_refusals_and_website_errors() -> Result<(), S
                 200,
                 r#"{"errors":[{"code":123456789,"message":"private"}]}"#,
             ),
-            3,
+            4,
             "confirm your profile",
             "X returned an error (HTTP 200)",
         ),
     ] {
-        let (mut app, network, storage) =
-            sign_in(200, viewer(), vec![(request.into(), reply.into())])?;
-        app.wait_for("Couldn’t finish sign-in")?;
+        let mut routes = vec![(request.into(), reply.into())];
+        if request == VIEWER {
+            routes.push(route(HOME, 200, &feed(tweet("1", "First page"))));
+        }
+        let (mut app, network, storage) = sign_in(200, viewer(), routes)?;
+        app.wait_for(if request == VIEWER {
+            "Couldn’t confirm your profile"
+        } else {
+            "Couldn’t load Home"
+        })?;
         let message = app.screen().texts().join(" ");
         assert!(
             message.contains(step) && message.contains(reason),
@@ -484,7 +509,7 @@ fn sign_in_distinguishes_redirects_refusals_and_website_errors() -> Result<(), S
 }
 
 #[test]
-fn slow_verification_can_finish_without_restarting_sign_in() -> Result<(), String> {
+fn home_is_readable_while_profile_is_slow_and_does_not_reload_on_success() -> Result<(), String> {
     let mut home = response(200, HTML);
     home.delay = Duration::from_secs(32);
     let mut script = response(200, r#"{queryId:"sample_Viewer","#);
@@ -506,9 +531,13 @@ fn slow_verification_can_finish_without_restarting_sign_in() -> Result<(), Strin
     app.wait_for("Downloading X’s website files…")?;
     app.wait(Duration::from_secs(136))?;
     app.wait_for("Confirming your profile with X…")?;
-    assert!(network.requests().iter().all(|r| r.method == "GET"));
+    app.wait_for("My first post")?;
+    assert!(app.screen().id("label:Like").is_err());
+    assert!(app.screen().id("label:Compose").is_err());
     app.wait(Duration::from_secs(36))?;
     app.wait_for("My first post")?;
+    app.wait_for("label:Like")?;
+    app.wait_for("label:Compose")?;
     assert_eq!(network.requests().len(), 4);
     Ok(())
 }
@@ -532,8 +561,8 @@ fn retrying_a_timed_out_profile_check_reuses_the_pending_sign_in() -> Result<(),
     )?;
     app.wait_for("Confirming your profile with X…")?;
     app.wait(Duration::from_secs(100))?;
-    app.wait_for("Timed out while confirming your profile.")?;
-    assert!(network.requests().iter().all(|r| r.method == "GET"));
+    app.wait_for("After a retry")?;
+    app.wait_for("Retry check")?;
     assert!(
         storage
             .entries()
@@ -542,6 +571,7 @@ fn retrying_a_timed_out_profile_check_reuses_the_pending_sign_in() -> Result<(),
     );
     app.press("Retry check")?;
     app.wait_for("After a retry")?;
+    app.wait_for("label:Like")?;
     let requests = network.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(
@@ -563,14 +593,18 @@ fn a_broken_public_download_can_retry_without_leaking_credentials() -> Result<()
     let script = StubRoute::Handler(Arc::new(move |_, reply| {
         let mut result = response(
             200,
-            r#"{queryId:"sample_Viewer",operationName:"Viewer",operationType:"query"}"#,
+            r#"{queryId:"sample_HomeLatestTimeline",operationName:"HomeLatestTimeline",operationType:"query"}"#,
         );
         if first.swap(false, Ordering::SeqCst) {
             result.error = Some("private network diagnostics".into());
         }
         reply.send(result);
     }));
-    let (mut app, network, _) = sign_in(403, json!({}), vec![(SCRIPT.into(), script)])?;
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![(SCRIPT.into(), script), route(HOME, 403, "{}")],
+    )?;
     app.wait_for("Lost the connection while downloading X’s website files.")?;
     assert!(
         !app.screen()
@@ -579,9 +613,9 @@ fn a_broken_public_download_can_retry_without_leaking_credentials() -> Result<()
             .contains("private network diagnostics")
     );
     app.press("Retry check")?;
-    app.wait_for("Couldn’t finish sign-in")?;
+    app.wait_for("Couldn’t load Home")?;
     let message = app.screen().texts().join(" ");
-    assert!(message.contains("confirm your profile") && message.contains("HTTP 403"));
+    assert!(message.contains("Following timeline") && message.contains("HTTP 403"));
     assert!(app.screen().id("label:Retry check").is_err());
     let requests = network.requests();
     let downloads: Vec<_> = requests
@@ -596,7 +630,7 @@ fn a_broken_public_download_can_retry_without_leaking_credentials() -> Result<()
             "authorization" | "cookie" | "x-csrf-token"
         )));
     }
-    assert!(requests.iter().all(|r| r.method == "GET"));
+    assert!(!requests.iter().any(|r| r.url.contains("/Viewer?")));
     Ok(())
 }
 
@@ -658,6 +692,7 @@ fn blocked_action_rolls_back_without_repeating_or_disclosing_response_text() -> 
         ],
     )?;
     app.wait_for("Quiet morning")?;
+    app.wait_for("label:Like")?;
     app.press("label:Like")?;
     app.wait_for("X returned an error (HTTP 200, X code 326).")?;
     assert!(!app.screen().texts().join(" ").contains("secret-response"));
@@ -797,6 +832,7 @@ fn only_a_complete_unambiguous_x_session_can_start_verification() {
 fn in_page_login_waits_for_home_and_the_grant_then_checks_once() -> Result<(), String> {
     let (mut app, network, _) = open_login(vec![route(HOME_PAGE, 503, "")])?;
     set_page("https://x.com/account/access?next=/home", true);
+    assert!(app.screen().id("label:Check sign-in").is_err());
     app.wait(Duration::from_secs(3))?;
     assert!(network.requests().is_empty());
     set_page("https://x.com/home?source=test#section", false);
@@ -856,7 +892,7 @@ fn an_unrecognized_website_or_external_script_never_gets_a_followup_request() ->
         r#"<script src="https://x.com/home"></script>"#,
     ] {
         let (mut app, network, _) = start(vec![route("GET https://x.com/home", 200, html)])?;
-        app.wait_for("Couldn’t finish sign-in")?;
+        app.wait_for("Couldn’t load Home")?;
         assert_eq!(network.requests().len(), 1);
         assert!(app.screen().opened_urls().is_empty());
     }
@@ -927,6 +963,7 @@ fn website_tabs_search_and_chat_do_not_request_developer_access() -> Result<(), 
         ],
     )?;
     app.wait_for("Weekly notes")?;
+    app.wait_for("label:Search")?;
     app.press("label:Search")?;
     app.type_text("id:search", "notes & news")?;
     app.submit("id:search")?;
@@ -968,6 +1005,7 @@ fn website_composer_requires_confirmation_before_adding_a_post() -> Result<(), S
         ],
     )?;
     app.wait_for("A quiet morning")?;
+    app.wait_for("label:Compose")?;
     app.press("label:Compose")?;
     app.type_text("id:draft", "Testing a text post")?;
     assert!(
@@ -1064,8 +1102,17 @@ fn a_response_after_sign_out_cannot_restore_an_account_or_show_its_posts() -> Re
         "auth_token=newer; Secure; HttpOnly; Path=/".to_owned(),
     )];
     late.delay = Duration::from_secs(3);
-    let (mut app, network, _) = sign_in(200, viewer(), vec![(HOME.into(), late.into())])?;
-    app.wait_for("Following")?;
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("0", "First page"))),
+            (FOR_YOU.into(), late.into()),
+        ],
+    )?;
+    app.wait_for("label:Compose")?;
+    app.press("For you")?;
+    app.wait(Duration::from_millis(100))?;
     app.press("label:Account menu")?;
     app.press("Sign out")?;
     app.wait_for("Explore offline")?;
@@ -1075,7 +1122,7 @@ fn a_response_after_sign_out_cannot_restore_an_account_or_show_its_posts() -> Re
         network
             .requests()
             .iter()
-            .any(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .any(|req| req.url.ends_with("/HomeTimeline"))
     );
     assert!(!app.screen().texts().contains(&"Late account data"));
     Ok(())
@@ -1095,11 +1142,11 @@ fn retry_waits_for_the_interval_x_provided() -> Result<(), String> {
             .count()
     };
     app.wait_for("X rate limit reached. Try again later.")?;
-    app.press("Try again")?;
+    app.press("Retry check")?;
     app.wait_for("X rate limit reached. Try again later.")?;
     assert_eq!(attempts(), 1);
     app.wait(Duration::from_secs(61))?;
-    app.press("Try again")?;
+    app.press("Retry check")?;
     app.wait_for("X rate limit reached. Try again later.")?;
     assert_eq!(attempts(), 2);
     Ok(())
@@ -1119,12 +1166,14 @@ fn an_expired_account_is_removed_even_after_the_reader_changes_tabs() -> Result<
         200,
         viewer(),
         vec![
-            (HOME.into(), late.into()),
-            route(FOR_YOU, 200, &feed(tweet("2", "Other tab"))),
+            route(HOME, 200, &feed(tweet("2", "Other tab"))),
+            (FOR_YOU.into(), late.into()),
         ],
     )?;
-    app.wait_for("Following")?;
+    app.wait_for("label:Compose")?;
     app.press("For you")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press("Following")?;
     app.wait_for("Other tab")?;
     app.wait(Duration::from_secs(4))?;
     app.wait_for("Explore offline")?;
@@ -1159,6 +1208,306 @@ fn a_renewed_cookie_is_never_sent_after_its_server_deadline() -> Result<(), Stri
             .requests()
             .iter()
             .any(|req| req.url.ends_with("/HomeTimeline"))
+    );
+    Ok(())
+}
+
+#[test]
+fn existing_website_login_opens_native_home_without_another_sign_in_or_tap() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "resume-home".into())]);
+    let routes = native_routes(
+        200,
+        viewer(),
+        vec![route(HOME, 200, &feed(tweet("37", "The new native Home")))],
+    );
+    let (mut app, network, storage) = launch(storage, routes, login::HOME)?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("The new native Home")?;
+    app.wait_for("label:Compose")?;
+    assert!(!app.screen().texts().contains(&"Xen · x.com"));
+    assert!(!app.screen().texts().contains(&"Check sign-in"));
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|req| !req.url.contains("api.x.com"))
+    );
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
+    );
+    assert!(
+        !storage
+            .entries()
+            .values()
+            .any(|v| v.contains("The new native Home") || v.contains("local-only-grant"))
+    );
+    Ok(())
+}
+
+#[test]
+fn profile_only_refusal_keeps_the_permitted_feed_without_account_actions() -> Result<(), String> {
+    let (mut app, network, storage) = sign_in(
+        403,
+        json!({"message":"private response"}),
+        vec![
+            route(HOME, 200, &feed(tweet("11", "Ordinary timeline post"))),
+            route(FOR_YOU, 200, &feed(tweet("12", "A recommendation"))),
+        ],
+    )?;
+    app.wait_for("Read-only Home")?;
+    app.wait_for("Ordinary timeline post")?;
+    for button in ["Compose", "Like", "Repost", "Bookmark", "Reply", "Messages"] {
+        assert!(app.screen().id(&format!("label:{button}")).is_err());
+    }
+    app.press("For you")?;
+    app.wait_for("A recommendation")?;
+    app.press("Following")?;
+    app.wait_for("Ordinary timeline post")?;
+    app.press("label:More actions")?;
+    assert!(!app.screen().texts().contains(&"Repost"));
+    assert!(!app.screen().texts().contains(&"Quote"));
+    app.press("Cancel")?;
+    app.press("Details")?;
+    let text = app.screen().texts().join(" ");
+    assert!(text.contains("HTTP 403") && !text.contains("private response"));
+    assert!(!text.contains("Retry check") && !text.contains("Profile"));
+    app.press("Sign out")?;
+    app.wait_for("Explore offline")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.contains("/Viewer?"))
+            .count(),
+        1
+    );
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|req| !req.url.contains("api.x.com"))
+    );
+    assert!(
+        !storage
+            .entries()
+            .values()
+            .any(|v| v.contains("Ordinary timeline post") || v.contains("local-only-grant"))
+    );
+    drop(app);
+    let (mut app, network, _) = launch(storage, vec![], login::HOME)?;
+    app.wait_for("Sign in with X")?;
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn denied_home_stops_before_profile_and_the_same_site_can_resume() -> Result<(), String> {
+    let (mut app, network, storage) =
+        sign_in(200, viewer(), vec![route(HOME, 403, "sensitive denial")])?;
+    app.wait_for("Couldn’t load Home")?;
+    let summary = app.screen().texts().join(" ");
+    assert!(summary.contains("Following timeline") && summary.contains("HTTP 403"));
+    assert!(!summary.contains("sensitive denial") && !summary.contains("Retry check"));
+    assert!(app.screen().id("label:Compose").is_err());
+    app.press("Use x.com in Xen")?;
+    app.wait_for("Xen · x.com")?;
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Sign out")?;
+    assert!(!app.screen().texts().contains(&"Sign in · x.com"));
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
+    );
+    assert!(
+        !network
+            .requests()
+            .iter()
+            .any(|req| req.url.contains("/Viewer?") || req.url.contains("api.x.com"))
+    );
+    drop(app);
+    let (mut app, network, _) = launch(storage, vec![], login::HOME)?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Xen · x.com")?;
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_late_profile_cannot_restore_home_after_sign_out() -> Result<(), String> {
+    let mut profile = response(200, &viewer().to_string());
+    profile.delay = Duration::from_secs(45);
+    let (mut app, _, storage) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("30", "Private post"))),
+            (VIEWER.into(), profile.into()),
+        ],
+    )?;
+    app.wait_for("Private post")?;
+    app.wait_for("Confirming your profile with X…")?;
+    app.press("label:Account menu")?;
+    app.press("Sign out")?;
+    app.wait(Duration::from_secs(60))?;
+    app.wait_for("Sign in with X")?;
+    assert!(!app.screen().texts().contains(&"Private post"));
+    assert!(app.screen().id("label:Compose").is_err());
+    assert!(
+        !storage
+            .entries()
+            .values()
+            .any(|v| v.contains("Private post") || v.contains("local-only-grant"))
+    );
+    Ok(())
+}
+
+#[test]
+fn expired_profile_clears_a_timeline_that_was_already_open() -> Result<(), String> {
+    let mut profile = response(401, "expired token details");
+    profile.delay = Duration::from_secs(5);
+    let (mut app, _, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("30", "Transient post"))),
+            (VIEWER.into(), profile.into()),
+        ],
+    )?;
+    app.wait_for("Transient post")?;
+    app.wait(Duration::from_secs(6))?;
+    app.wait_for("Session expired. Sign in again.")?;
+    app.wait_for("Sign in with X")?;
+    assert!(!app.screen().texts().contains(&"Transient post"));
+    Ok(())
+}
+
+#[test]
+fn a_slow_home_tab_survives_the_profile_arriving_mid_load() -> Result<(), String> {
+    let mut profile = response(200, &viewer().to_string());
+    profile.delay = Duration::from_secs(7);
+    let mut ranked = response(200, &feed(tweet("19", "Ranked result")));
+    ranked.delay = Duration::from_secs(12);
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("30", "First result"))),
+            (VIEWER.into(), profile.into()),
+            (FOR_YOU.into(), ranked.into()),
+        ],
+    )?;
+    app.wait_for("First result")?;
+    app.press("For you")?;
+    app.wait(Duration::from_secs(8))?;
+    app.wait_for("label:Compose")?;
+    app.wait(Duration::from_secs(5))?;
+    app.wait_for("Ranked result")?;
+    app.press("Following")?;
+    app.wait_for("First result")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/HomeLatestTimeline") || r.url.ends_with("/HomeTimeline"))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn a_thread_opened_while_confirming_loads_replies_after_verification() -> Result<(), String> {
+    let mut profile = response(200, &viewer().to_string());
+    profile.delay = Duration::from_secs(12);
+    let mut reply = tweet("39", "A reply from the thread");
+    reply["legacy"]["in_reply_to_status_id_str"] = json!("37");
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("37", "A post to open"))),
+            (VIEWER.into(), profile.into()),
+            route(
+                "GET https://x.com/i/api/graphql/sample_TweetDetail/TweetDetail*",
+                200,
+                &feed(reply),
+            ),
+        ],
+    )?;
+    app.wait_for("A post to open")?;
+    app.press("A post to open")?;
+    app.wait_for("Post")?;
+    app.wait_for("Only Home is available until X confirms your profile.")?;
+    assert!(app.screen().id("label:Reply").is_err());
+    assert!(
+        !network
+            .requests()
+            .iter()
+            .any(|r| r.url.contains("/TweetDetail?"))
+    );
+    app.wait(Duration::from_secs(13))?;
+    app.wait_for("A reply from the thread")?;
+    app.wait_for("A post to open")?;
+    app.back()?;
+    app.wait_for("Following")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_profile_rate_limit_keeps_existing_home_and_respects_the_wait() -> Result<(), String> {
+    let mut limited = response(429, "private");
+    limited.headers = vec![("Retry-After".into(), "60".into())];
+    let (mut app, network, _) = sign_in(
+        200,
+        viewer(),
+        vec![
+            route(HOME, 200, &feed(tweet("9", "Home already loaded"))),
+            (VIEWER.into(), limited.into()),
+        ],
+    )?;
+    app.wait_for("Read-only Home")?;
+    app.press("Retry check")?;
+    app.wait_for("Read-only Home")?;
+    app.wait_for("Home already loaded")?;
+    assert!(app.screen().id("label:Compose").is_err());
+    let attempts = || {
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.contains("/Viewer?"))
+            .count()
+    };
+    assert_eq!(attempts(), 1);
+    app.wait(Duration::from_secs(61))?;
+    app.press("Retry check")?;
+    app.wait_for("Read-only Home")?;
+    assert_eq!(attempts(), 2);
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|r| r.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
     );
     Ok(())
 }

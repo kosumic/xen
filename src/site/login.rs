@@ -8,7 +8,10 @@ use super::Session;
 use crate::http::{Error, Result};
 
 const DIRTY: &str = "web-sign-in-open";
-const RESUME: &str = "resume-home";
+// Previously saved Home sessions get one native launch. An explicit choice
+// to continue on the website must survive restarts without more native calls.
+const LEGACY_HOME: &str = "resume-home";
+const RESUME: &str = "resume-site";
 pub const URL: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
@@ -54,7 +57,14 @@ pub(crate) fn page(url: &str) -> Option<Page> {
 }
 
 pub fn saved() -> bool {
-    Storage::get_item(DIRTY).as_deref() == Some(RESUME)
+    matches!(
+        Storage::get_item(DIRTY).as_deref(),
+        Some(RESUME | LEGACY_HOME)
+    )
+}
+
+pub fn upgrade_home() -> bool {
+    Storage::get_item(DIRTY).as_deref() == Some(LEGACY_HOME)
 }
 
 fn mark(value: &str) -> Result<()> {

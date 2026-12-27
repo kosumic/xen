@@ -232,7 +232,7 @@ fn header(s: Store, key: &Feed) -> View {
     header
 }
 
-fn bottom(s: Store, active: &Feed) -> View {
+pub(super) fn bottom(s: Store, active: &Feed) -> View {
     row()
         .border_t(px(0.6))
         .border_color(LINE)
@@ -254,7 +254,20 @@ fn bottom(s: Store, active: &Feed) -> View {
             .map(|(key, icon, title)| {
                 let selected = std::mem::discriminant(active) == std::mem::discriminant(&key);
                 button(title, move || {
-                    if selected {
+                    if s.browser.in_reader() {
+                        match key {
+                            Feed::Home => s.browser.reader.list.scroll_to_offset(px(0.), true),
+                            Feed::Search(..) => s.browser.open_page("https://x.com/explore".into()),
+                            Feed::Bookmarks => {
+                                s.browser.open_page("https://x.com/i/bookmarks".into())
+                            }
+                            Feed::Mentions => {
+                                s.browser.open_page("https://x.com/notifications".into())
+                            }
+                            Feed::Inbox => s.browser.open_page("https://x.com/i/chat".into()),
+                            _ => {}
+                        }
+                    } else if selected {
                         s.top();
                         s.load(false);
                     } else {

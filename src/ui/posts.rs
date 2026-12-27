@@ -161,13 +161,16 @@ fn excerpt(text: &str) -> &str {
     text[..end].trim_end()
 }
 
-fn body_text(s: Store, post: &Rc<Post>, large: bool) -> Text {
+pub(super) fn body_text(s: Store, post: &Rc<Post>, large: bool) -> Text {
     let size = if large { 20. } else { 16. };
+    // Page text is display data only. The reader's containing button opens
+    // the validated post on X, including for links and truncated text.
+    let reader = s.browser.in_reader();
     let copy = post.clone();
     let mut body = label("", size, INK)
         .line_height(px(if large { 26. } else { 21. }))
         .mt(px(if large { 12. } else { 1. }))
-        .when(!large, move |v| {
+        .when(!large && !reader, move |v| {
             v.on_press(move |_: &PressEvent| s.thread(copy.clone()))
         });
     let visible = if large {
@@ -181,11 +184,12 @@ fn body_text(s: Store, post: &Rc<Post>, large: bool) -> Text {
             body = body.child(text(visible[end..link.start()].to_owned()));
         }
         let target = link.as_str().to_owned();
-        body = body.child(
-            text(target.clone())
-                .text_color(BLUE)
-                .on_press(move |_: &PressEvent| s.open_link(&target)),
-        );
+        let link_text = text(target.clone()).text_color(BLUE);
+        body = body.child(if reader {
+            link_text
+        } else {
+            link_text.on_press(move |_: &PressEvent| s.open_link(&target))
+        });
         end = link.end();
     }
     if end < visible.len() {

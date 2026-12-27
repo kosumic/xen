@@ -6,7 +6,7 @@ function filterTimeline() {
 
   const key = Symbol.for("dev.kosumi.xen.filter");
   if (window[key]) return window[key]();
-  const post = 'article[data-testid="tweet"]';
+  const post = 'article[data-testid="tweet"],article[role="article"]';
   const content = '[data-testid="tweetText"]';
   const marker = '[data-testid="promotedIndicator"],[data-testid="promotedTweet"],[data-testid="paidPartnership"]';
   const ignore = content + ',[data-testid="User-Name"],[data-testid="card.wrapper"],a,button,[role="link"],[role="button"]';

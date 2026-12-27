@@ -3,7 +3,7 @@ use crate::{
     http::Error,
     model::{Feed, Page, User},
     sample,
-    site::{Session, Verification, login, reader},
+    site::{Session, Verification, login},
 };
 use nsh_core::{WebLoad, prelude::*};
 use std::{rc::Rc, time::Duration};
@@ -32,28 +32,30 @@ pub enum ProfileState {
 #[derive(Clone, Copy)]
 pub struct Browser {
     pub view: ElementRef,
+    // Android never imports WebView credentials. The old transport can be
+    // exercised with a synthetic session by the headless test harness.
+    pub(crate) session_provider: Option<fn() -> crate::http::Result<Option<Session>>>,
     pub hosted: Stored<bool>,
+    pub reader: super::reader::Reader,
     // The WebView has unmounted, but its own site data is still available
     // for an explicit return to x.com if native Home isn't available.
     pub handoff: Stored<bool>,
     pub browsing: Signal<bool>,
     pub problem: Signal<Option<&'static str>>,
-    pub rows: Signal<Vec<reader::Row>>,
-    pub reading: Signal<Option<u128>>,
     page: Signal<Option<login::Page>>,
     can_go_back: Stored<bool>,
 }
 
 impl Browser {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             view: element_ref(),
-            hosted: stored(false),
+            hosted: stored(true),
+            session_provider: None,
+            reader: super::reader::Reader::new(),
             handoff: stored(false),
             browsing: signal(false),
             problem: signal(None),
-            rows: signal(Vec::new()),
-            reading: signal(None),
             page: signal(None),
             can_go_back: stored(false),
         }
@@ -69,25 +71,31 @@ impl Browser {
     }
 
     pub fn in_reader(self) -> bool {
-        self.rows.with(|rows| !rows.is_empty())
+        self.reader.visible.get()
     }
 
     pub fn leave_reader(self) {
-        self.reading.set(None);
-        self.rows.set(Vec::new());
+        self.reader.clear();
     }
 
     pub fn open_post(self, post: &crate::model::Post) {
-        self.leave_reader();
         // The reader validated both components of this canonical x.com URL.
-        if let Some(request) = WebLoad::new(post.url(), vec![]) {
+        self.open_page(post.url());
+    }
+
+    pub fn open_page(self, url: String) {
+        if login::page(&url).is_some()
+            && let Some(request) = WebLoad::new(url, vec![])
+        {
+            self.leave_reader();
+            self.page.set(None);
             self.view.load(request);
         }
     }
 
     pub(super) fn back(self) -> bool {
         if self.in_reader() {
-            self.leave_reader();
+            return self.reader.back();
         } else if self.at_home() {
             // Back from the timeline backgrounds the app. Never return to
             // the password form in the web view's navigation history.
@@ -163,18 +171,19 @@ impl Store {
     }
 
     pub fn native_login(self) {
-        self.begin_web(false);
-    }
-
-    pub fn open_site(self) {
         self.begin_web(true);
     }
 
-    fn begin_web(self, hosted: bool) {
+    pub fn open_site(self) {
+        self.begin_web(false);
+    }
+
+    fn begin_web(self, native: bool) {
         if self.live() || self.signing.get() {
             return;
         }
         let resume = login::saved();
+        let hosted = !native || self.browser.session_provider.is_none();
         dismiss_keyboard();
         let serial = self.login_serial.replace(self.login_serial.get() + 1) + 1;
         self.browser.hosted.replace(hosted);
@@ -182,6 +191,7 @@ impl Store {
         self.browser.handoff.replace(false);
         self.browser.page.set(None);
         self.browser.leave_reader();
+        self.browser.reader.automatic.replace(native && hosted);
         self.browser.can_go_back.replace(false);
         self.browser.problem.set(None);
         self.web_state.set(WebState::Opening);
@@ -221,6 +231,7 @@ impl Store {
         if changed {
             browser.page.set(Some(page));
             browser.leave_reader();
+            browser.reader.paused.set(false);
         }
         if changed || loaded {
             browser.problem.set(None);
@@ -244,7 +255,7 @@ impl Store {
                 self.settings(|p| p.preview = false);
                 self.mode.set(Mode::Welcome);
             }
-            if let Err(e) = login::remember() {
+            if let Err(e) = login::remember(browser.reader.automatic.get()) {
                 self.notify(e.to_string());
             }
             self.task(async move {
@@ -260,55 +271,8 @@ impl Store {
                 "\nfilterTimeline(); })();",
             ));
         }
-    }
-
-    pub fn read_home(self) {
-        let browser = self.browser;
-        if !browser.browsing.get() || !browser.at_home() || browser.reading.get().is_some() {
-            return;
-        }
-        let mut bytes = [0; 16];
-        if getrandom::fill(&mut bytes).is_err() {
-            self.notify("Couldn’t start the reader.");
-            return;
-        }
-        let id = u128::from_le_bytes(bytes);
-        browser.reading.set(Some(id));
-        browser.view.inject_java_script(reader::snapshot(id));
-        let serial = self.login_serial.get();
-        self.owner.run(|| {
-            set_timeout(Duration::from_secs(3), move || {
-                if self.web_current(serial) && browser.reading.get() == Some(id) {
-                    browser.reading.set(None);
-                    self.notify("Couldn’t open the reader. You can keep reading on x.com.");
-                }
-            });
-        });
-    }
-
-    /// A page message can only supply untrusted display data for one explicit
-    /// reader request. It cannot sign in, open a URL or trigger a write.
-    pub fn read_message(self, message: &str) {
-        let browser = self.browser;
-        let Some(id) = browser.reading.get() else {
-            return;
-        };
-        if !browser.browsing.get() || !browser.at_home() {
-            return;
-        }
-        let Some(rows) = self
-            .prefs
-            .with_untracked(|p| reader::response(message, id, &p.filters))
-        else {
-            return;
-        };
-        browser.reading.set(None);
-        if rows.is_empty() {
-            self.notify(
-                "No readable posts yet. Wait for your Home timeline or scroll to more posts.",
-            );
-        } else {
-            browser.rows.set(rows);
+        if loaded {
+            self.observe_home();
         }
     }
 
@@ -383,7 +347,10 @@ impl Store {
         }
         let serial = self.login_serial.get();
         self.task(async move {
-            let result = login::session().await;
+            let Some(provider) = self.browser.session_provider else {
+                return;
+            };
+            let result = provider();
             if !self.web_current(serial) {
                 return;
             }
@@ -399,8 +366,9 @@ impl Store {
             dismiss_keyboard();
             // Leave x.com before the native request. The pending session is
             // never an identity and is never written to the account vault.
-            if login::upgrade_home()
-                && let Err(e) = login::remember()
+            if login::saved()
+                && login::prefer_native()
+                && let Err(e) = login::remember(false)
             {
                 return self.fail_web(e.to_string());
             }
@@ -591,7 +559,7 @@ impl Store {
         {
             return;
         }
-        if let Err(e) = login::remember() {
+        if let Err(e) = login::remember(false) {
             return self.notify(e.to_string());
         }
         self.discard_pending();

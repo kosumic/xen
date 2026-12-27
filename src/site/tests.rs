@@ -6,6 +6,7 @@ use std::{
 };
 
 use nsh_core::platform::{HttpBody, HttpCache, Idiom, Os};
+use nsh_core::prelude::{IntoElement, component};
 use nsh_engine::{Clock, EngineConfig, Environment, Points, Root, Size};
 use nsh_testing::{DialogAnswer, Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute};
 use serde_json::{Value, json};
@@ -17,6 +18,43 @@ type TestPage = Arc<Mutex<(&'static str, bool)>>;
 thread_local! {
     // Each test shares only its own simulated WebView with NSH's app thread.
     static WEB_PAGE: RefCell<TestPage> = RefCell::default();
+    static DOCUMENT: RefCell<Arc<Mutex<Value>>> = RefCell::default();
+}
+
+fn document(value: Value) {
+    DOCUMENT.with_borrow(|doc| *doc.lock().unwrap() = value);
+}
+
+pub(super) fn rendered_home(request: reader::Request) -> Option<Value> {
+    DOCUMENT.with_borrow(|doc| {
+        let mut current = doc.lock().unwrap();
+        if current.is_null() {
+            return None;
+        }
+        match request {
+            reader::Request::Inspect | reader::Request::Guard => Some(current.clone()),
+            reader::Request::Advance => {
+                if let Some(next) = current.get_mut("next").map(Value::take) {
+                    *current = next;
+                }
+                Some(json!({"state":"changing"}))
+            }
+            reader::Request::Select(ranked) => {
+                let key = if ranked { "forYou" } else { "following" };
+                *current = current[key].take();
+                Some(json!({"state":"changing"}))
+            }
+        }
+    })
+}
+
+// Only this synthetic host supplies an independent account grant. Tests for
+// the Android sign-in path run the actual App, which has no such provider.
+#[component]
+fn DirectFixture() -> impl IntoElement {
+    let mut browser = crate::store::Browser::new();
+    browser.session_provider = Some(|| Session::from_sign_in(&sign_in_fixture()));
+    crate::ui::screen(crate::store::Store::with_browser(browser))
 }
 
 fn set_page(url: &'static str, signed_in: bool) {
@@ -127,11 +165,30 @@ fn launch(
     routes: Vec<(String, StubRoute)>,
     location: &'static str,
 ) -> Result<App, String> {
+    start_host(storage, routes, location, true)
+}
+
+fn start_host(
+    storage: Arc<MemoryStorage>,
+    routes: Vec<(String, StubRoute)>,
+    location: &'static str,
+    direct_fixture: bool,
+) -> Result<App, String> {
     let page = Arc::new(Mutex::new((location, false)));
     WEB_PAGE.set(page.clone());
+    let doc = Arc::new(Mutex::new(Value::Null));
+    DOCUMENT.set(doc.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let network = Arc::new(StubNetwork::new(routes).with_clock(clock.clone()));
-    let root = Root::new::<crate::App>(move || WEB_PAGE.set(page.clone()));
+    let setup = move || {
+        WEB_PAGE.set(page.clone());
+        DOCUMENT.set(doc.clone());
+    };
+    let root = if direct_fixture {
+        Root::new::<DirectFixture>(setup)
+    } else {
+        Root::new::<crate::App>(setup)
+    };
     let mut config = EngineConfig::new(root.url_schemes(["dev.kosumi.xen"]));
     config.environment = Environment {
         os: Os::Android,
@@ -152,6 +209,215 @@ fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     app.press("Sign in with X")?;
     app.wait_for("Sign in on X. Home opens automatically.")?;
     Ok((app, network, storage))
+}
+
+fn article(id: u64, text: &str) -> Value {
+    json!({
+        "path": format!("/lee/status/{id}"),
+        "date": "2026-01-22T15:03:55Z",
+        "name": "Lee",
+        "text": text,
+    })
+}
+
+#[test]
+fn signed_in_home_opens_natively_and_does_not_repeat_the_refused_request() -> Result<(), String> {
+    let (mut app, network, storage) = start_host(
+        MemoryStorage::new([]),
+        vec![
+            route(HOME, 403, "Not allowed"),
+            route(VIEWER, 403, "Not allowed"),
+        ],
+        login::URL,
+        false,
+    )?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Sign in on X. Home opens automatically.")?;
+    document(json!({"state":"waiting"}));
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Xen · x.com")?;
+    assert!(!app.screen().texts().contains(&"Read natively"));
+    document(json!({
+        "state":"ready","tab":"following",
+        "rows":[article(5, "Mountain sunrise"), article(4, "Great deal #ad")],
+        "next": {
+            "state":"ready","tab":"following",
+            "rows":[article(5,"Mountain sunrise"), article(3, "Last night")],
+            "forYou": {
+                "state":"ready","tab":"forYou",
+                "rows":[article(9, "A recommendation")]
+            }
+        }
+    }));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Mountain sunrise")?;
+    app.wait_for("Following")?;
+    assert!(!app.screen().texts().contains(&"Great deal #ad"));
+    app.press("Load more posts")?;
+    app.wait(Duration::from_millis(650))?;
+    app.wait_for("Last night")?;
+    assert_eq!(
+        app.screen()
+            .texts()
+            .iter()
+            .filter(|&&t| t == "Mountain sunrise")
+            .count(),
+        1
+    );
+    app.press("For you")?;
+    app.wait(Duration::from_millis(650))?;
+    app.wait_for("A recommendation")?;
+    assert!(!app.screen().texts().contains(&"Mountain sunrise"));
+    assert!(network.requests().is_empty());
+    let saved = serde_json::to_string(&storage.entries()).unwrap();
+    for private in [
+        "Mountain sunrise",
+        "Last night",
+        "A recommendation",
+        "fixture-csrf",
+        "local-only-grant",
+    ] {
+        assert!(!saved.contains(private));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_saved_site_session_returns_to_native_home_and_yields_to_x_prompts() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "website-only".into())]);
+    let (mut app, network, storage) = start_host(storage, vec![], login::HOME, false)?;
+    document(json!({"state":"ready", "rows":[article(4,"A saved session")]}));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("A saved session")?;
+    // Do not offer tabs that X did not render or keep showing posts through a prompt.
+    assert!(!app.screen().texts().contains(&"Following"));
+    document(json!({"state":"blocked"}));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Xen · x.com")?;
+    assert!(!app.screen().texts().contains(&"A saved session"));
+    set_page("https://x.com/account/access", true);
+    document(json!({"state":"ready", "rows":[article(3,"New posts after verification")]}));
+    app.wait(Duration::from_secs(2))?;
+    assert!(
+        !app.screen()
+            .texts()
+            .contains(&"New posts after verification")
+    );
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("New posts after verification")?;
+    app.press("label:Account menu")?;
+    app.answer_dialogs_myself();
+    app.press("Sign out")?;
+    app.answer_dialog(DialogAnswer::Press("Sign out".into()))?;
+    app.wait_for("Explore offline")?;
+    assert!(network.requests().is_empty());
+    drop(app);
+    let (mut app, network, _) = start_host(storage, vec![], login::URL, false)?;
+    app.wait_for("Sign in with X")?;
+    assert!(
+        !app.screen()
+            .texts()
+            .contains(&"New posts after verification")
+    );
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn local_home_controls_hide_and_restore_posts_without_touching_the_account() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "resume-site".into())]);
+    let (mut app, network, _) = start_host(storage, vec![], login::HOME, false)?;
+    let mut repost = article(15, "The repost");
+    repost["repost"] = json!("Maya");
+    document(json!({"state":"ready","rows":[article(14, "The original"), repost]}));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("The original")?;
+    app.wait_for("The repost")?;
+    app.press("label:Account menu")?;
+    app.press("Hide reposts")?;
+    assert!(!app.screen().texts().contains(&"The repost"));
+    app.press("label:More actions")?;
+    app.press("Hide this post")?;
+    app.wait_for("All loaded posts are hidden.")?;
+    app.press("Undo")?;
+    app.wait_for("The original")?;
+    app.press("label:Account menu")?;
+    app.press("Show reposts")?;
+    app.wait_for("The repost")?;
+    assert!(network.requests().is_empty());
+    assert!(app.screen().opened_urls().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_late_tab_change_cannot_cover_a_challenge_or_restore_an_expired_account() -> Result<(), String>
+{
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "resume-home".into())]);
+    let (mut app, network, storage) = start_host(storage, vec![], login::HOME, false)?;
+    document(json!({
+        "state":"ready", "tab":"following", "rows":[article(56,"Before challenge")],
+        "forYou":{"state":"blocked"}
+    }));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Before challenge")?;
+    app.press("For you")?;
+    app.wait(Duration::from_millis(500))?;
+    app.wait_for("Xen · x.com")?;
+    assert!(!app.screen().texts().contains(&"Before challenge"));
+    set_page(login::URL, false);
+    document(json!({"state":"ready", "tab":"forYou", "rows":[article(12,"Late recommendation")]}));
+    app.wait(Duration::from_secs(10))?;
+    app.wait_for("Sign in · x.com")?;
+    assert!(!app.screen().texts().contains(&"Late recommendation"));
+    assert!(network.requests().is_empty());
+    drop(app);
+    let (mut app, _, _) = start_host(storage, vec![], login::URL, false)?;
+    app.wait_for("Sign in with X")
+}
+
+#[test]
+fn reaching_the_last_post_preserves_the_list_and_allows_a_manual_retry() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "resume-home".into())]);
+    let (mut app, network, _) = start_host(storage, vec![], login::HOME, false)?;
+    document(json!({"state":"ready","rows":[article(100,"The last post")]}));
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("The last post")?;
+    app.press("Load more posts")?;
+    app.wait(Duration::from_secs(7))?;
+    app.wait_for("No more posts loaded yet.")?;
+    app.wait_for("The last post")?;
+    document(json!({"state":"ready","rows":[article(99,"More posts became available")]}));
+    app.press("Load more posts")?;
+    app.wait(Duration::from_millis(500))?;
+    app.wait_for("More posts became available")?;
+    app.wait_for("The last post")?;
+    assert!(!app.screen().texts().contains(&"No more posts loaded yet."));
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn explicit_website_choice_keeps_the_page_visible_until_the_user_switches() -> Result<(), String> {
+    let (mut app, network, _) = start_host(MemoryStorage::new([]), vec![], login::URL, false)?;
+    app.wait_for("Use x.com in Xen")?;
+    app.press("Use x.com in Xen")?;
+    app.wait_for("Sign in on x.com. Your timeline stays open here in Xen.")?;
+    document(json!({"state":"ready", "rows":[article(8,"An ordinary post")]}));
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Read natively")?;
+    assert!(!app.screen().texts().contains(&"An ordinary post"));
+    app.press("Read natively")?;
+    app.wait_for("An ordinary post")?;
+    app.press("label:Show x.com")?;
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Read natively")?;
+    assert!(!app.screen().texts().contains(&"An ordinary post"));
+    assert!(network.requests().is_empty());
+    Ok(())
 }
 
 #[test]
@@ -267,9 +533,10 @@ fn reader_keeps_ordinary_posts_in_order_and_never_opens_page_supplied_destinatio
         json!({
             "path": path, "date": "2026-01-22T15:03:55Z", "name": "Lee", "text": text,
             "avatar":"https://pbs.twimg.com.evil.test/profile_images/a.jpg",
-            "photos":["https://pbs.twimg.com/media/photo?format=jpg&name=small",
-                      "http://pbs.twimg.com/media/photo", "file:///etc/example",
-                      "https://pbs.twimg.com@elsewhere.test/media/photo"]
+            "photos":[{"url":"https://pbs.twimg.com/media/photo?format=jpg&name=small",
+                       "alt":"Mountain at dusk", "ratio":1.5},
+                      {"url":"http://pbs.twimg.com/media/photo"}, {"url":"file:///etc/example"},
+                      {"url":"https://pbs.twimg.com@elsewhere.test/media/photo"}]
         })
     };
     let posts = json!([
@@ -285,15 +552,21 @@ fn reader_keeps_ordinary_posts_in_order_and_never_opens_page_supplied_destinatio
         words: "muted phrase".into(),
         ..Default::default()
     };
-    let message = format!("735:{posts}");
-    assert!(reader::response(&message, 736, &filters).is_none());
-    assert!(reader::response("735:invalid", 735, &filters).is_none());
-    let rows = reader::response(&message, 735, &filters).unwrap();
+    assert!(reader::response(Value::Null).is_none());
+    assert!(reader::response(json!({"state":"unknown","rows":posts})).is_none());
+    let Some(reader::Response::Ready { mut rows, .. }) =
+        reader::response(json!({"state":"ready","rows":posts}))
+    else {
+        panic!("Expected a readable page");
+    };
+    rows.retain(|row| filters.allows(&row.post));
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].post.url(), "https://x.com/lee/status/2");
     assert_eq!(rows[0].post.text, "An adventure");
     assert!(rows[0].post.author.profile_image_url.is_empty());
     assert_eq!(rows[0].post.media.len(), 1);
+    assert_eq!(rows[0].post.media[0].alt, "Mountain at dusk");
+    assert_eq!(rows[0].post.media[0].ratio, Some(1.5));
     assert_eq!(rows[1].post.url(), "https://x.com/drew/status/40");
 }
 

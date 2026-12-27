@@ -18,8 +18,10 @@ use crate::{
 
 mod actions;
 mod compose;
+mod reader;
 mod web;
 pub use compose::Draft;
+pub use reader::Sheet as ReaderSheet;
 pub use web::{Browser, ProfileState, WebState};
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -125,6 +127,10 @@ pub struct Store {
 
 impl Store {
     pub fn new() -> Self {
+        Self::with_browser(Browser::new())
+    }
+
+    pub(crate) fn with_browser(browser: Browser) -> Self {
         let store = Self {
             owner: Owner::current(),
             auth: Auth::new(),
@@ -139,7 +145,7 @@ impl Store {
             signing: signal(false),
             web_state: signal(WebState::Opening),
             web_reading: stored(false),
-            browser: Browser::new(),
+            browser,
             verifying: stored(None),
             profile_state: signal(None),
             route: signal(Route::default()),
@@ -251,7 +257,7 @@ impl Store {
         }
         if crate::site::login::saved() {
             self.mode.set(Mode::Welcome);
-            if crate::site::login::upgrade_home() {
+            if crate::site::login::prefer_native() {
                 self.native_login();
             } else {
                 self.open_site();

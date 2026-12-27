@@ -4,16 +4,13 @@ use nsh_core::storage::Storage;
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::Session;
 use crate::http::{Error, Result};
 
 const DIRTY: &str = "web-sign-in-open";
-// The 0.4.0 test build recorded the website as the fallback even when the
-// native lookup had failed before it could request Home. Give that session
-// one launch with split-file support. Keep subsequent site choices separate.
-const LEGACY_HOME: &str = "resume-home";
-const LEGACY_FALLBACK: &str = "resume-site";
-const RESUME: &str = "website-only";
+// Earlier versions used three different markers for the same WebView jar.
+// New sessions remember which presentation the user picked.
+const NATIVE: &str = "render-home";
+const SITE: &str = "show-website";
 pub const URL: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
@@ -61,23 +58,20 @@ pub(crate) fn page(url: &str) -> Option<Page> {
 pub fn saved() -> bool {
     matches!(
         Storage::get_item(DIRTY).as_deref(),
-        Some(RESUME | LEGACY_HOME | LEGACY_FALLBACK)
+        Some(NATIVE | SITE | "resume-home" | "resume-site" | "website-only")
     )
 }
 
-pub fn upgrade_home() -> bool {
-    matches!(
-        Storage::get_item(DIRTY).as_deref(),
-        Some(LEGACY_HOME | LEGACY_FALLBACK)
-    )
+pub fn prefer_native() -> bool {
+    Storage::get_item(DIRTY).as_deref() != Some(SITE)
 }
 
 fn mark(value: &str) -> Result<()> {
     Storage::set_item(DIRTY, value).map_err(|_| Error::from("Free up some storage to sign in."))
 }
 
-pub fn remember() -> Result<()> {
-    mark(RESUME)
+pub fn remember(native: bool) -> Result<()> {
+    mark(if native { NATIVE } else { SITE })
 }
 
 pub fn forget() -> Result<()> {
@@ -124,14 +118,4 @@ pub async fn close() -> Result<()> {
     }
     Storage::remove_item(DIRTY);
     Ok(())
-}
-
-pub async fn session() -> Result<Option<Session>> {
-    #[cfg(target_os = "android")]
-    let cookies = super::android::cookies().await?;
-    #[cfg(all(not(target_os = "android"), not(test)))]
-    let cookies = String::new();
-    #[cfg(all(not(target_os = "android"), test))]
-    let cookies = super::tests::sign_in_fixture();
-    Session::from_sign_in(&cookies)
 }

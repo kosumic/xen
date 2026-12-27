@@ -187,7 +187,10 @@ fn welcome(s: Store) -> View {
 }
 
 pub fn root() -> View {
-    let s = Store::new();
+    screen(Store::new())
+}
+
+pub(crate) fn screen(s: Store) -> View {
     view()
         .flex_1()
         .bg(BG)
@@ -207,16 +210,17 @@ pub fn root() -> View {
             s.panel.get().map(|panel| panels::show(s, panel))
         }))
         .child(when(
-            move || !s.toast.with(String::is_empty),
+            move || !s.toast.with(String::is_empty) && s.browser.reader.sheet.get().is_none(),
             move || {
                 row()
                     .absolute()
                     .left(px(20.))
                     .right(move || {
-                        let compose_visible = s.mode.get() == Mode::Browsing
-                            && !s.read_only()
-                            && s.panel.get().is_none()
-                            && s.key() != Feed::Inbox;
+                        let compose_visible = s.browser.in_reader()
+                            || (s.mode.get() == Mode::Browsing
+                                && !s.read_only()
+                                && s.panel.get().is_none()
+                                && s.key() != Feed::Inbox);
                         px(if compose_visible { 90. } else { 20. })
                     })
                     .bottom(move || px((safe_area().bottom.0 + 68.).max(keyboard_height().0 + 12.)))

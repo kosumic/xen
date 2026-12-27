@@ -3,7 +3,7 @@ use nsh_extra::share::{self, ShareRequest};
 use regex::Regex;
 use std::{rc::Rc, sync::LazyLock};
 
-use super::{Panel, Store};
+use super::{Panel, ReaderSheet, Store};
 use crate::{api::Client, http::Error, model::*};
 
 impl Store {
@@ -14,17 +14,37 @@ impl Store {
 
     pub fn view_media(self, post: Rc<Post>, index: usize) {
         self.image_index.set(index);
-        self.select(Panel::Viewer, post);
+        if self.browser.in_reader() {
+            self.browser
+                .reader
+                .sheet
+                .set(Some(ReaderSheet::Photos(post)));
+        } else {
+            self.select(Panel::Viewer, post);
+        }
+    }
+
+    pub fn close_media(self) {
+        if self.browser.in_reader() {
+            self.browser.reader.sheet.set(None);
+        } else {
+            self.close();
+        }
     }
 
     pub fn slide(self, delta: f32) {
         if delta.abs() < 55. {
             return;
         }
-        if self.panel.get() == Some(Panel::Viewer) {
-            let count = self
-                .selected
-                .with(|p| p.as_ref().map_or(0, |p| p.media.len()));
+        let media = if self.panel.get() == Some(Panel::Viewer) {
+            self.selected.get()
+        } else if let Some(ReaderSheet::Photos(post)) = self.browser.reader.sheet.get() {
+            Some(post)
+        } else {
+            None
+        };
+        if let Some(post) = media {
+            let count = post.media.len();
             let index = self.image_index.get();
             if delta < 0. && index + 1 < count {
                 self.image_index.set(index + 1);

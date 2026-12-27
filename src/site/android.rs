@@ -8,7 +8,6 @@ use nsh::{
     native_view, presenting_activity, with_env,
 };
 use nsh_core::prelude::{blocking, run_on_main_thread};
-use zeroize::Zeroizing;
 
 use super::login::{self, PageStatus};
 use crate::http::{Error, Result};
@@ -154,25 +153,4 @@ pub(super) async fn clear() -> Result<()> {
         nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
     }
     Err("Android couldn’t clear the sign-in window. Close Xen and try again.".into())
-}
-
-pub(super) async fn cookies() -> Result<Zeroizing<String>> {
-    on_ui(|env| {
-        let jar = manager(env)?;
-        let origin = env.new_string("https://x.com/")?;
-        let value = env
-            .call_method(
-                jar,
-                "getCookie",
-                "(Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&origin)],
-            )?
-            .l()?;
-        if value.is_null() {
-            return Ok(Zeroizing::new(String::new()));
-        }
-        let value = JString::from(value);
-        Ok(Zeroizing::new(env.get_string(&value)?.into()))
-    })
-    .await
 }

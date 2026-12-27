@@ -8,7 +8,11 @@ use nsh_base::input;
 use nsh_core::WebLoad;
 use std::{rc::Rc, time::Duration};
 
-fn option(title: impl Into<String>, icon_name: Icon, press: impl Fn() + 'static) -> View {
+pub(super) fn option(
+    title: impl Into<String>,
+    icon_name: Icon,
+    press: impl Fn() + 'static,
+) -> View {
     let title = title.into();
     button(title.clone(), press)
         .flex_row()
@@ -277,17 +281,23 @@ fn watch_sign_in(s: Store, browser: ElementRef) -> Signal<Option<i32>> {
     spawn(async move {
         loop {
             timer(Duration::from_secs(1)).await;
-            let Some(node) = browser.node() else { break };
-            let Some(status) = website::page_status(node).await else {
-                break;
-            };
-            let percent = status.progress;
-            progress.set((1..100).contains(&percent).then_some(percent));
-            // The current page can already be home while its images load.
-            // Progress alone says nothing about authentication.
-            if let Some(page) = status.page {
-                s.web_page(page, status.can_go_back, false);
+            if lifecycle() != nsh_core::platform::Lifecycle::Active {
+                continue;
             }
+            if let Some(node) = browser.node()
+                && let Some(status) = website::page_status(node).await
+            {
+                let percent = status.progress;
+                progress.set((1..100).contains(&percent).then_some(percent));
+                // The current page can already be home while its images load.
+                // Progress alone says nothing about authentication.
+                if let Some(page) = status.page {
+                    s.web_page(page, status.can_go_back, false);
+                }
+            }
+            // A dialog can appear without changing the URL. The platform
+            // may have no navigation update while the reader is on top.
+            s.observe_home();
         }
     });
     progress
@@ -314,7 +324,7 @@ fn web_failure(s: Store, title: &'static str, message: String, retry_check: bool
         primary("Retry check", move || s.retry_check())
     } else if handoff {
         primary("Use x.com in Xen", move || s.continue_on_site())
-    } else if s.browser.hosted.get() {
+    } else if s.browser.hosted.get() && !s.browser.reader.automatic.get() {
         primary("Try again", move || s.open_site())
     } else {
         primary("Try again", move || s.native_login())
@@ -356,7 +366,7 @@ fn web_failure(s: Store, title: &'static str, message: String, retry_check: bool
 }
 
 fn sign_in_footer(s: Store) -> View {
-    let hosted = s.browser.hosted.get();
+    let hosted = s.browser.hosted.get() && !s.browser.reader.automatic.get();
     row()
         .border_t(px(0.6))
         .border_color(LINE)
@@ -433,16 +443,19 @@ fn site_header(s: Store) -> View {
                 .number_of_lines(1),
         )
         .child(when(
-            move || s.browser.at_home(),
             move || {
-                button("Read natively", move || s.read_home())
+                s.browser.at_home()
+                    && (!s.browser.reader.automatic.get() || s.browser.reader.paused.get())
+            },
+            move || {
+                button("Read natively", move || s.use_native_home())
                     .h_full()
                     .px_2()
                     .justify_center()
                     .child(
                         label(
                             move || {
-                                if s.browser.reading.get().is_some() {
+                                if s.browser.reader.busy.get() {
                                     "Opening…"
                                 } else {
                                     "Read natively"
@@ -466,20 +479,28 @@ fn site_header(s: Store) -> View {
 
 fn web_login(s: Store) -> View {
     let browser = s.browser.view;
-    let header =
-        when(move || s.browser.browsing.get(), move || site_header(s)).otherwise(move || {
-            when(
-                move || {
-                    !matches!(s.web_state.get(), WebState::Verifying(_)) && !s.browser.handoff.get()
-                },
-                move || {
-                    heading(s, "Sign in · x.com").child(when(
-                        move || s.web_state.get() == WebState::Ready,
-                        move || sign_in_action(s, browser),
-                    ))
-                },
-            )
-        });
+    let header = when(
+        move || s.browser.browsing.get(),
+        move || {
+            // Preserve the WebView viewport without mounting a second set
+            // of controls behind the native Home screen.
+            when(move || !s.browser.in_reader(), move || site_header(s))
+                .otherwise(|| view().h(px(44.)))
+        },
+    )
+    .otherwise(move || {
+        when(
+            move || {
+                !matches!(s.web_state.get(), WebState::Verifying(_)) && !s.browser.handoff.get()
+            },
+            move || {
+                heading(s, "Sign in · x.com").child(when(
+                    move || s.web_state.get() == WebState::Ready,
+                    move || sign_in_action(s, browser),
+                ))
+            },
+        )
+    });
     let page = dynamic(move || match s.web_state.get() {
         WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
         WebState::Ready => {
@@ -498,13 +519,20 @@ fn web_login(s: Store) -> View {
                 .flex_1()
                 .java_script_enabled(true)
                 .allow_navigation(["x.com"])
-                .on_message(move |message: &str| s.read_message(message))
+                .on_message(move |message: &str| {
+                    if s.browser.at_home() && s.browser.browsing.get() {
+                        s.browser.reader.document.receive(message);
+                    }
+                })
                 .on_navigation_state_change(move |e: &WebNavigation| {
                     let Some(page) = website::page(&e.url) else {
                         s.web_error("Sign-in must stay on https://x.com.");
                         return;
                     };
                     loading.set(e.loading);
+                    if e.loading && s.browser.in_reader() {
+                        s.browser.leave_reader();
+                    }
                     if !e.loading {
                         s.web_page(page, e.can_go_back, true);
                     }
@@ -512,6 +540,7 @@ fn web_login(s: Store) -> View {
                 .on_error(move |message: &str| {
                     if s.browser.browsing.get() {
                         loading.set(false);
+                        s.browser.leave_reader();
                         if message.contains("not granted") {
                             s.notify("This link leaves x.com and can’t open here.");
                         } else {
@@ -560,7 +589,6 @@ fn web_login(s: Store) -> View {
             view()
                 .flex_1()
                 .accessibility_elements_hidden(move || s.browser.in_reader())
-                .opacity(move || if s.browser.in_reader() { 0.0_f32 } else { 1.0 })
                 .pointer_events(move || {
                     if s.browser.in_reader() {
                         PointerEvents::None

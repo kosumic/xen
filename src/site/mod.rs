@@ -82,6 +82,7 @@ impl Session {
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~%=".contains(&b))
     }
 
+    #[cfg(test)]
     fn from_sign_in(header: &str) -> Result<Option<Self>> {
         let invalid = || Error::from("X returned an invalid sign-in. Start again.");
         let read = |name: &str| {

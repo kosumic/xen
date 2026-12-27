@@ -30,11 +30,7 @@ fn tile(s: Store, post: Rc<Post>, index: usize) -> View {
     };
     let open = post.clone();
     let mut tile = button(title, move || {
-        if s.browser.in_reader() {
-            s.browser.open_post(&open);
-        } else {
-            s.view_media(open.clone(), index);
-        }
+        s.view_media(open.clone(), index);
     })
     .role(AccessibilityRole::ImageButton)
     .flex_1()
@@ -133,7 +129,7 @@ pub fn viewer(s: Store, post: Rc<Post>) -> View {
             }
             let (x, y) = (e.translation.x.0, e.translation.y.0);
             if y.abs() > 72. && y.abs() > x.abs() {
-                s.close();
+                s.close_media();
             } else {
                 s.slide(x);
             }
@@ -143,7 +139,7 @@ pub fn viewer(s: Store, post: Rc<Post>) -> View {
                 .h(px(54.))
                 .px_3()
                 .child(
-                    button("Close media", move || s.close())
+                    button("Close media", move || s.close_media())
                         .w(px(46.))
                         .h(px(46.))
                         .items_center()

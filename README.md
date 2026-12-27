@@ -5,6 +5,7 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 ## Using Xen
 
 - The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. [The Android comparison](docs/android-reference.md) describes the differences from the official app.
+- On phones, Xen fits recognized bottom tabs into a 56 dp row above Android’s gesture area. Scroll down the feed to hide the row and scroll back to reveal it. The blue **+** stays available for composing a post. Xen keeps X’s tap actions and unread badges. Other layouts can still use X’s original controls.
 - Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site and exits from Home.
 - After Android closes Xen, **Saved Home** can show your last eligible Home screen while the live page loads. It’s read-only. Choose **Show live** to dismiss it. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview disappears when X shows controls or leaves Home.
 - Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
@@ -58,3 +59,5 @@ nix develop -c ./scripts/package-android.sh --out dist
 Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
 
 Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.
+
+Open [tests/navigation.html](tests/navigation.html) in a visible phone-sized viewport to check tab positions, tap targets, scroll behavior and dynamic layout changes. Append `#demo` to try scrolling by hand. For the Home and route checks, serve the test page, [navigation.js](src/site/navigation.js) and [navigation.css](src/site/navigation.css) over localhost with their relative paths intact. At widths of 512 CSS pixels or more the test checks that the original controls remain unchanged.

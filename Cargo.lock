@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "xen"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "nsh-base",
  "nsh-core",

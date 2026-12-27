@@ -1,0 +1,153 @@
+/* The WebView already ends above Android's gesture area. Use CSS pixels
+   for the control geometry so changing text size doesn't enlarge the bar. */
+:root[data-xen-nav] {
+  --xen-bar: 56px;
+  --xen-edge: max(0px, var(--x-cookie-banner-clearance, 0px));
+  --xen-move: 0px;
+  --xen-time: 140ms;
+  --xen-surface: var(--x-bg-primary, Canvas);
+  --xen-ink: var(--x-fg-primary, CanvasText);
+}
+:root[data-xen-nav="hidden"] {
+  --xen-move: var(--xen-bar);
+  --xen-time: 95ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-xen-nav] { --xen-time: 0ms }
+}
+
+/* The bar and compose control may live inside independent fading wrappers.
+   Only their outermost dedicated layers move. */
+[data-xen-bar], [data-xen-compose], [data-xen-pair] {
+  box-sizing: border-box !important;
+  height: var(--xen-bar) !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  opacity: 1 !important;
+  translate: none !important;
+  transform: none !important;
+  transition: none !important;
+}
+[data-xen-bar], [data-xen-pair] {
+  width: 100% !important;
+  max-width: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+[data-xen-pair] {
+  inset: auto 0 0 !important;
+  pointer-events: none !important;
+  overflow: visible !important;
+}
+[data-xen-pair] [data-xen-pin] { pointer-events: auto !important }
+[data-xen-bar]:not([data-xen-pin]), [data-xen-compose]:not([data-xen-pin]) {
+  position: relative !important;
+  inset: auto !important;
+}
+[data-xen-pin] {
+  position: fixed !important;
+  inset: auto 0 var(--xen-edge) 0 !important;
+  transform: translateY(var(--xen-move)) !important;
+  transition: transform var(--xen-time) ease-out !important;
+}
+[data-xen-bar][data-xen-pin] {
+  transition-property: transform, opacity !important;
+  background: var(--xen-surface) !important;
+  box-shadow: 0 -0.5px var(--x-border-divider, #80808055) !important;
+  overflow: hidden !important;
+}
+@supports (backdrop-filter: blur(12px)) and (color: color-mix(in srgb, black, white)) {
+  [data-xen-bar][data-xen-pin] {
+    background: color-mix(in srgb, var(--xen-surface) 91%, transparent) !important;
+    backdrop-filter: blur(12px) !important;
+  }
+}
+:root[data-xen-nav="hidden"] [data-xen-bar][data-xen-pin] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+[data-xen-tabs] {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0 !important;
+}
+[data-xen-tabs] > :is(a,button,div):not([hidden],[aria-hidden="true"]),
+[data-xen-tabs] > div > :is(a,button):not([hidden],[aria-hidden="true"]) {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  height: 100% !important;
+  padding: 0 !important;
+  color: var(--xen-ink) !important;
+}
+/* The active item can be a button among links. Offset only the two ends,
+   regardless of their element types or a decorative highlight before them. */
+[data-xen-tabs] > :nth-child(1 of :is(a,button,div):not([hidden],[aria-hidden="true"])) {
+  margin-inline-start: -4px !important;
+}
+[data-xen-tabs] > :nth-last-child(1 of :is(a,button,div):not([hidden],[aria-hidden="true"])) {
+  margin-inline-end: -4px !important;
+}
+[data-xen-tabs] > span[aria-hidden="true"] { display: none !important }
+[data-xen-tabs] :is(a,button) svg {
+  width: 24px !important;
+  height: 24px !important;
+}
+[data-xen-compose] {
+  width: var(--xen-bar) !important;
+  min-width: 0 !important;
+  border-radius: 50% !important;
+}
+[data-xen-compose][data-xen-pin] {
+  inset: auto !important;
+  inset-inline-end: 16px !important;
+  bottom: calc(var(--xen-edge) + var(--xen-bar) + 16px) !important;
+}
+[data-xen-plus] {
+  position: relative;
+  background: #1d9bf0 !important;
+  box-shadow: none !important;
+}
+[data-xen-plus]:active { filter: brightness(.88) }
+[data-xen-plus] svg { opacity: 0 !important }
+[data-xen-plus]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(white, white) center / 16px 2px no-repeat,
+              linear-gradient(white, white) center / 2px 16px no-repeat;
+}
+
+/* Only full-size Home rows with a leading avatar column. X uses a separate
+   article for quoted posts, and may reuse a row while scrolling. */
+:root[data-xen-home] main :is(
+  [data-href*="/status/"] > article:has(> div .x-avatar):has(> div + [class~="@container"]),
+  article[data-testid="tweet"]:has([data-testid="Tweet-User-Avatar"])
+):not(article *, [role="dialog"] *, [data-slot="embedded-tweet-frame"] *) {
+  padding-inline: 8px 12px !important;
+  column-gap: 0 !important;
+
+  & > div:has(.x-avatar):has(+ [class~="@container"]),
+  & [data-testid="Tweet-User-Avatar"]:not(article article *) {
+    flex: 0 0 48px !important;
+    width: 48px !important;
+    margin-inline-end: 8px !important;
+  }
+  & > div:has(+ [class~="@container"]) .x-avatar,
+  & [data-testid="Tweet-User-Avatar"] [data-testid^="UserAvatar-Container-"]:not(article article *) {
+    width: 48px !important;
+    height: 48px !important;
+  }
+  & > [class~="@container"] { margin-inline-start: 0 !important }
+  & :is(svg[data-icon="icon-more-dots-hor"],[data-testid="caret"] svg):not(article article *, [data-slot="embedded-tweet-frame"] *) {
+    rotate: 90deg;
+  }
+}

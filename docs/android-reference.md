@@ -15,7 +15,7 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Area | Evidence in X | How Xen handles it |
 | --- | --- | --- |
 | Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Reopen the existing WebView session. During a cold launch, show one encrypted, read-only Home image while X loads. The APK does not establish that X saves screenshots. |
-| Main navigation | `main_activity_app_bar` contains a drawer, an app bar, `BottomBarsContainer` and `MainBadgeableTabLayout`. The Home layout references `main_tabs_height`, which resolves to 56 dp. | Use the website’s own tabs and reserve Android’s gesture inset once. Android Back navigates inside X and leaves the app from Home. |
+| Main navigation | `main_activity_app_bar` contains a drawer, an app bar, `BottomBarsContainer` and `MainBadgeableTabLayout`. The Home layout references `main_tabs_height`, which resolves to 56 dp. | Fit recognized X phone tabs into a 56 dp bar. Android Back navigates inside X and leaves the app from Home. |
 | Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
 | Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
 | Reading and posting | Dedicated activities handle profiles, post detail, search filters, bookmarks, drafts, composition and image editing. | Use the corresponding website screens when available. Native draft storage and photo editing can differ. |
@@ -23,9 +23,32 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
-## Bottom bar measurement
+## Bottom bar on the Pixel 9 Pro
 
-In the 960 × 2142 reference, the bar divider is near y = 1961 and the icons are centered near y = 2025. At the emulator’s 2.25 pixels per dp, a 56 dp bar above a 54 px gesture inset places the divider at y = 1962 and centers the icons at y = 2025. This checks the host spacing. X’s web controls can have different heights across releases and devices.
+The Xen 0.6.2 screenshot and X recording both measure 960 × 2142 px at 2.25 px per dp. The screenshot caught Xen’s controls faded over a video. The X measurements use a settled frame at 4.20 s. Distances are rounded and measured from the physical screen edge.
+
+| Measurement | Xen | X for Android |
+| --- | ---: | ---: |
+| Tab centers above the bottom | 174 px | 117 px |
+| Divider above the bottom | 244 px | 181 px |
+| Visible Home icon width | 56 px | 45 px |
+| Compose center above the bottom | 363 px | 280 px |
+| Compose diameter | 140 px | 126 px |
+| Compose gap to the right edge | 49 px | 36 px |
+
+The five tabs have the same order and their horizontal centers differ by at most 9 px. The clearest difference is vertical. [Xen’s host](../src/site/mod.rs) reserves the 54 px Android gesture area. Above that boundary, Xen’s divider is about 190 px away and its tab centers are 120 px away. X’s corresponding distances are 127 px and 63 px. The previous emulator check used a synthetic 56 dp row, which verified the host spacing but missed the live page’s extra height. The screenshot alone cannot identify the page rule responsible.
+
+In X, the bar slides down and fades out around 0.95–1.04 s. The plus button moves down about 126 px and stays visible. Both return around 1.57–1.71 s. The single Xen frame shows a pencil button and faded tabs. A recording of Xen would be needed to compare the motion.
+
+The sample posts also differ. Media starts 162 px from the left in Xen and 144 px in X. It is about 33 px narrower in Xen. The two captures show different posts, so these margins may vary by post type.
+
+### Xen 0.6.3
+
+[Mobile navigation](../src/site/navigation.js) identifies the phone tab strip and floating compose button. It handles both links and buttons, including layouts where they share a wrapper. The [stylesheet](../src/site/navigation.css) sizes the original controls and leaves the host’s Android insets and font scale intact. For mobile markup examples, see the [navigation selectors in Control Panel for Twitter](https://github.com/insin/control-panel-for-twitter/blob/bde373f62540449de0ffc975c20b25d1b960a61c/script.js#L10236-L10247).
+
+The [navigation fixture](../tests/navigation.html) starts with a 62 px row, 22 px of extra bottom padding and faded controls. It checks that a swipe moves the bar out of view while compose stays accessible. It also checks that moving controls into a dialog or navigating to sign-in restores the page’s layout. The test uses generated posts and multiple versions of the site’s markup. A signed-in X page can change independently of Xen.
+
+In Android 16 WebView at 960 × 2142, 360 dpi, 1.3 font scale and a 54 px gesture inset, the test Home icon was 45 px wide and centered near y = 2026. The divider was at y = 1962. The 126 px compose button was centered at (862, 1864) and dropped 126 px while scrolling. The same 97 phone checks passed with light mode at 810 × 1800 and with 1.6 font scale at 960 × 2142.
 
 ## Startup and privacy
 

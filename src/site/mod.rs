@@ -11,10 +11,14 @@ use login::Page;
 use nsh_core::{WebLoad, prelude::*};
 use std::time::Duration;
 
-const FILTER: &str = concat!(
+const PAGE_SCRIPT: &str = concat!(
     "(() => { if (window.top !== window || location.origin !== 'https://x.com') return;\n",
     include_str!("filter.js"),
-    "\nfilterTimeline(); })();"
+    "\nfilterTimeline();\n",
+    include_str!("navigation.js"),
+    "\nfitMobileNavigation(`",
+    include_str!("navigation.css"),
+    "`); })();"
 );
 const BACKGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x000000);
 const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
@@ -174,7 +178,7 @@ impl Browser {
         }
         // X can switch from sign-in to the timeline without a document load.
         if page != Page::Login {
-            self.view.inject_java_script(FILTER);
+            self.view.inject_java_script(PAGE_SCRIPT);
         }
     }
 
@@ -241,8 +245,8 @@ impl Browser {
             .allow_navigation(["x.com"])
             // On Android the early hook can run on the previous document.
             // Installing again after load is safe and covers that race.
-            .injected_java_script_before_content(FILTER.to_owned())
-            .injected_java_script(FILTER.to_owned())
+            .injected_java_script_before_content(PAGE_SCRIPT.to_owned())
+            .injected_java_script(PAGE_SCRIPT.to_owned())
             .on_message(move |message: &str| {
                 // No account or post data. Session state and screenshot
                 // protection still come from Android navigation.

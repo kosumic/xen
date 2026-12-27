@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+<title>Xen mobile navigation checks</title>
+<style>
+  :root { color-scheme: dark; --x-bg-primary: #000; --x-fg-primary: #d9d9d9; background: #000; color:#eee; font:16px/1.4 sans-serif }
+  @media (prefers-color-scheme:light) {
+    :root {color-scheme: light; --x-bg-primary: white; --x-fg-primary: #101418; background:white; color:#101418}
+  }
+  * {box-sizing:border-box}
+  body {margin:0}
+  header {padding:16px 20px; font-weight:bold; text-align:center; border-bottom:1px solid #8885}
+  #result {position:fixed; inset:0 0 auto; z-index:10; background:#165e8b; color:white; padding:12px}
+  #result:empty {display:none}
+  nav, nav div, a, button {display:flex; align-items:center; justify-content:center}
+  button, a {border:0; background:none; color:inherit; text-decoration:none; font:inherit}
+  svg {width:30px; height:30px; fill:currentColor}
+  article {display:flex; padding:12px 19px; border-bottom:1px solid #8885}
+  .x-avatar {width:44px; height:44px; background:#397088; border-radius:50%; display:grid; place-items:center; color:white}
+  article > div:first-child {margin-inline-end:9px}
+  article > div + div {flex:1; min-width:0}
+  .media {aspect-ratio:16/9; border-radius:12px; background:linear-gradient(135deg,#314f70,#657f89 55%,#b5946e); margin-top:10px}
+  .frame {position:fixed; bottom:0; width:100%; padding-bottom:22px; border-top:1px solid #888; background:var(--x-bg-primary); opacity:.31}
+  .frame nav {height:62px}
+  .frame nav > * {position:relative; flex:1}
+  .frame a, .frame button {height:62px; position:relative}
+  .dot {position:absolute; top:10px; left:calc(50% + 5px); width:8px; height:8px; border-radius:50%; background:#1d9bf0}
+  .float {position:fixed; bottom:106px; right:22px; opacity:.31}
+  .float button {border-radius:50%; width:62px; height:62px; background:#1d9bf0; color:white}
+</style>
+<link rel="stylesheet" href="../src/site/navigation.css">
+<header>For you　　 Following</header>
+<div id="result" role="status"></div>
+<main></main>
+<aside><nav><a href="/home">Home</a><a href="/explore">Search</a><a href="/notifications">Updates</a></nav></aside>
+<a href="/compose/post" id="inline" aria-label="Post a reply"
+   style="position:absolute;bottom:90px;left:8px;width:62px;height:62px"><svg></svg></a>
+<div class="frame">
+  <nav aria-label="Primary">
+    <span aria-hidden="true" style="position:absolute"></span>
+    <div><a href="/home" aria-label="Home" aria-current="page">
+      <svg viewBox="0 0 24 24" data-icon="icon-home-fill"><path d="M2 9 12 2 22 9V22H14V15H10V22H2Z"/></svg>
+      <span class="dot" aria-label="New posts"></span>
+    </a></div>
+    <div><a href="/explore" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="2" fill="none"/><path d="M15 16 16 15 23 21 21 23Z"/></svg></a></div>
+    <div><a href="/i/grok" aria-label="Grok"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2" fill="none"/><path d="M0 24 9 11 24 0 13 14Z"/></svg></a></div>
+    <div><a href="/notifications" aria-label="Notifications"><svg viewBox="0 0 24 24" data-icon="icon-bell"><path fill="none" stroke="currentColor" stroke-width="2" d="M4 17 5 8A7 7 0 0 1 19 8L20 17ZM8 17A4 4 0 0 0 16 17"/></svg></a></div>
+    <div><a href="/i/chat" aria-label="Chat"><svg viewBox="0 0 24 24"><path d="M4 16A10 9 0 1 1 9 20L2 21Z" stroke-width="2" stroke="currentColor" fill="none"/></svg></a></div>
+  </nav>
+</div>
+<div class="float">
+  <button data-compose-fab="true" aria-label="Compose"><svg viewBox="0 0 24 24"><path d="M3 16 17 2 22 7 8 21 3 21Z"/></svg></button>
+</div>
+<script src="../src/site/navigation.js"></script>
+<script>
+(async () => {
+  const find = sel => document.querySelector(sel);
+  const result = find("#result");
+  const main = find("main");
+  const demo = location.hash === "#demo";
+  const original = location.href;
+  const canRoute = /^https?:$/.test(location.protocol);
+  const go = path => history.replaceState({}, "", path);
+  if (canRoute) go("/home");
+  for (let i = 1; i <= 12; i++) {
+    main.insertAdjacentHTML("beforeend", '<div data-href="/sample/status/'+i+'"><article><div><div class="x-avatar">A</div></div><div class="@container"><b>Alex</b>　<small>· '+i+'m</small><div>A sample post for checking spacing and scrolling on a phone.</div><div class="media"></div></div></article></div>');
+  }
+  const bar = find(".frame");
+  const nav = find(".frame nav");
+  const holder = find(".float");
+  const fab = find(".float button");
+  if (demo) find("#inline").remove();
+  let taps = 0;
+  fab.addEventListener("click", () => { taps++; if (demo) find("header").textContent = "Compose pressed"; });
+  nav.addEventListener("click", e => {
+    e.preventDefault();
+    if (demo) find("header").textContent = e.target.closest("a,button")?.getAttribute("aria-label");
+  });
+  const rect = node => node.getBoundingClientRect();
+  const width = () => document.documentElement.clientWidth;
+  const mid = node => (rect(node).top + rect(node).bottom) / 2;
+  const near = (actual, expected) => Math.abs(actual - expected) < 1.2;
+  const home = () => nav.querySelector('svg[data-icon^="icon-home"]');
+  const tapped = el => el.contains(document.elementFromPoint(rect(el).left + rect(el).width/2, mid(el)));
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  async function settle(ready) {
+    // A cold WebView may run timers well before its first paint. Measure
+    // rendered frames, including one more after reaching the destination.
+    await frame();
+    await frame();
+    for (let i = 0; ready && !ready() && i < 90; i++) await frame();
+    await frame();
+  }
+  const raised = () => near(mid(fab), innerHeight - 100) && near(mid(home()), innerHeight - 28);
+  const lowered = () => near(mid(fab), innerHeight - 44) && near(rect(nav).top, innerHeight);
+  let count = 0;
+  function check(ok, name) {
+    if (!ok) throw Error(name);
+    count++;
+  }
+  function shown() {
+    const box = rect(bar);
+    check(near(box.height, 56) && near(box.bottom, innerHeight),
+      "bar should occupy the bottom 56 pixels (height " + box.height.toFixed(1) + ", bottom " + box.bottom.toFixed(1) + " of " + innerHeight + ")");
+    check(near(mid(home()), innerHeight - 28), "Home should be centered in the bar");
+    check(near(rect(home()).width, 24), "Home should be a 24 pixel icon");
+    const middle = rect(nav.querySelector('a[href="/i/grok"] svg'));
+    check(near(middle.left + middle.width / 2, width() / 2), "middle tab should stay centered");
+    check(near(rect(fab).width, 56) && near(rect(fab).height, 56), "compose diameter");
+    check(near(mid(fab), innerHeight - 100) && near(rect(fab).right, width() - 16), "compose position");
+    check(tapped(fab), "compose should receive taps");
+    check(Number(getComputedStyle(bar).opacity) > .95 && Number(getComputedStyle(holder).opacity) > .95, "controls should stay readable above a video");
+  }
+  function hidden() {
+    check(rect(nav).top >= innerHeight - 1, "bar should slide past the viewport (" + rect(nav).top.toFixed(1) + " of " + innerHeight + ")");
+    check(near(mid(fab), innerHeight - 44) && tapped(fab), "compose should stay reachable");
+  }
+  try {
+    // In the Android lab, only the actual app injects the stylesheet and script.
+    if (typeof fitMobileNavigation === "function") {
+      fitMobileNavigation("");
+      fitMobileNavigation("");
+    }
+    if (demo) return;
+    result.textContent = "Checking navigation…";
+    if (innerWidth >= 512) {
+      await settle();
+      check(near(rect(home()).width, 30) && near(rect(fab).width, 62), "desktop controls changed");
+    } else {
+      for (let i=0; i<150 && rect(home()).width !== 24; i++) await frame();
+      await settle(raised);
+      shown();
+      check(rect(find("aside nav")).height < 50, "sidebar changed");
+      check(near(rect(find("#inline")).left, 8), "an inline compose link was moved");
+      check(rect(find(".dot")).width === 8, "unread badge lost");
+      for (const tab of nav.querySelectorAll("a")) {
+        check(tapped(tab) && rect(tab).height >= 48 && rect(tab).width >= 48, "small or obscured tab " + tab.href);
+      }
+      if (canRoute) {
+        check(near(rect(find(".media")).left, 64) && near(rect(find(".media")).right, width() - 12), "Home post gutters");
+        check(near(rect(find(".x-avatar")).width, 48), "Home avatar size");
+        const quote = find("article").cloneNode(true);
+        find("article > div + div").append(quote);
+        check(near(rect(quote.querySelector(".x-avatar")).width, 44), "quoted post was resized");
+        quote.remove();
+      }
+      const menu = document.createElement("section");
+      menu.setAttribute("role", "dialog");
+      menu.style.cssText = "position:fixed;inset:0;overflow:auto";
+      menu.innerHTML = "<article style='height:200vh'>Scrolling a sheet</article>";
+      document.body.append(menu);
+      menu.scrollTop = 160;
+      await settle();
+      check(raised(), "scrolling a modal moved the bar");
+      menu.remove();
+      fab.click();
+      check(taps === 1, "compose should fire exactly once");
+      scrollTo(0, 260);
+      await settle(lowered);
+      hidden();
+      scrollTo(0, 170);
+      await settle(raised);
+      shown();
+      scrollTo(0, 174);
+      await settle();
+      shown();
+      scrollTo(0, 0);
+      await settle();
+      main.style.cssText = "height:76vh;overflow:auto";
+      main.scrollTop = 190;
+      await settle(lowered);
+      hidden();
+      main.scrollTop = 0;
+      await settle(raised);
+      shown();
+      main.removeAttribute("style");
+      if (canRoute) {
+        for (const path of ["/i/flow/login", "/compose/post", "/settings", "/i/chat"]) {
+          go(path);
+          result.textContent = "Checking " + path;
+          await settle(() => rect(home()).width === 30);
+          check(near(rect(home()).width, 30) && near(rect(fab).width, 62) && near(rect(bar).height, 85),
+            "original layout on " + path + " (" + [rect(home()).width, rect(fab).width, rect(bar).height].join(", ") + ")");
+        }
+        go("/home");
+      }
+      const link = nav.querySelector("a");
+      const replacement = document.createElement("button");
+      replacement.setAttribute("aria-label", "Home");
+      replacement.append(...link.childNodes);
+      link.replaceWith(replacement);
+      await settle(raised);
+      shown();
+      bar.remove();
+      await settle(() => rect(fab).width === 62);
+      check(rect(fab).width === 62, "orphaned compose control should be untouched");
+      document.body.append(bar);
+      await settle(raised);
+      shown();
+      const sheet = document.createElement("section");
+      sheet.setAttribute("role", "dialog");
+      sheet.append(bar,holder);
+      document.body.append(sheet);
+      await settle(() => rect(home()).width === 30);
+      check(rect(home()).width === 30 && rect(fab).width === 62, "modal controls changed");
+      document.body.append(bar,holder);
+      sheet.remove();
+      await settle(raised);
+      shown();
+      // The older site puts links directly under nav. The newer layout
+      // can also place both controls in a shared animated wrapper.
+      for (const item of nav.querySelectorAll(":scope > div")) item.replaceWith(...item.childNodes);
+      fab.removeAttribute("data-compose-fab");
+      fab.dataset.testid = "FloatingActionButtons_Tweet_Button";
+      bar.append(holder);
+      await settle(raised);
+      shown();
+      scrollTo(0, 220);
+      await settle(lowered);
+      hidden();
+      scrollTo(0, 0);
+      await settle(raised);
+      shown();
+    }
+    result.textContent = "PASS · " + count + " navigation checks";
+    result.style.background = "#006841";
+  } catch (error) {
+    result.textContent = "FAIL after " + count + " · " + error.message;
+    result.style.background = "#ac1b2c";
+    throw error;
+  } finally {
+    if (!demo) console.info(result.textContent);
+    if (canRoute && !demo) go(original);
+  }
+})();
+</script>
+</html>

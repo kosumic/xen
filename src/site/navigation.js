@@ -1,0 +1,183 @@
+// Keep the site's actual controls, handlers and badges. Only decorate a
+// recognized phone tab strip, never a top tab list, drawer or post toolbar.
+function fitMobileNavigation(css) {
+  const key = Symbol.for("dev.kosumi.xen.navigation");
+  if (window[key]) return window[key]();
+
+  const phone = matchMedia("(max-width: 511.98px)");
+  const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
+  const outside = 'aside,article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
+  const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
+  const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
+  const composeButton = 'button[data-compose-fab="true"],[data-testid="FloatingActionButtons_Tweet_Button"]';
+  const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
+  const controls = 'nav,[role="navigation"],' + compose;
+  let nav, fab, path, style, pending = false;
+  let scroller, anchor = 0;
+  const marks = [];
+
+  function mark(node, name) {
+    node.setAttribute(name, "");
+    marks.push([node, name, node.parentElement]);
+  }
+
+  // Mobile X can animate a fixed wrapper around the control. Leave shared
+  // overlays alone and pin just the small, dedicated branch to the viewport.
+  function pin(control, name, sibling) {
+    let layer = control;
+    for (let node = control; node && node !== document.body; node = node.parentElement) {
+      if (sibling && node.contains(sibling)) break;
+      const rect = node.getBoundingClientRect();
+      if (rect.height > 160 || (control === fab && rect.width > 144 &&
+          node.querySelectorAll("a,button").length !== 1)) break;
+      const position = getComputedStyle(node).position;
+      if (position === "absolute") layer = node;
+      if (position === "fixed" || position === "sticky") {
+        layer = node;
+        break;
+      }
+    }
+    for (let node = control; ; node = node.parentElement) {
+      mark(node, name);
+      if (node === layer) break;
+    }
+    mark(layer, "data-xen-pin");
+  }
+
+  function bottomBar(node) {
+    if (node.closest(outside) || !node.querySelector(home) || !node.querySelector(other)) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width >= innerWidth * .75 && rect.height > 0 && rect.height < 150 &&
+      rect.bottom >= innerHeight - 110 && node.querySelectorAll('a[href],button').length >= 3;
+  }
+
+  function floating(node) {
+    if (node.closest(outside + ',nav,header') || !node.querySelector("svg")) return false;
+    const rect = node.getBoundingClientRect();
+    if (rect.width < 36 || rect.width > 96 || rect.height < 36 || rect.height > 96 ||
+        rect.bottom < innerHeight - 200 || rect.top >= innerHeight) return false;
+    // An inline link to the composer is still an ordinary part of the page.
+    if (node.matches(composeButton)) return true;
+    for (let el = node; el && el !== document.body; el = el.parentElement) {
+      if (getComputedStyle(el).position === "fixed") return true;
+    }
+    return false;
+  }
+
+  function sharedLayer() {
+    for (let node = nav.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (node.getBoundingClientRect().height > 200) return;
+      if (!node.contains(fab)) continue;
+      if (getComputedStyle(node).position === "fixed" &&
+          Array.from(node.querySelectorAll("a,button")).every(el => nav.contains(el) || fab.contains(el))) {
+        mark(node, "data-xen-pair");
+      }
+      return;
+    }
+  }
+
+  function show() {
+    if (!nav) return;
+    document.documentElement.setAttribute("data-xen-nav", "shown");
+    scroller = document;
+    anchor = Math.max(0, scrollY);
+  }
+
+  function refresh() {
+    pending = false;
+    const root = document.documentElement;
+    if (!root || !document.body) return;
+    const changed = path !== location.pathname;
+    path = location.pathname;
+    const active = phone.matches && !blocked.test(path) && !document.fullscreenElement;
+    const bar = active ? Array.from(document.querySelectorAll('nav,[role="navigation"]')).find(bottomBar) : undefined;
+    const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
+    root.toggleAttribute("data-xen-home", !!bar && /^\/home\/?$/.test(path));
+    if (nav === bar && fab === button && marks.every(([node,,parent]) => node.isConnected && node.parentElement === parent)) {
+      if (nav && !style.isConnected) document.head.append(style);
+      if (changed) show();
+      return;
+    }
+    for (const [node, name] of marks) node.removeAttribute(name);
+    marks.length = 0;
+    root.removeAttribute("data-xen-nav");
+    nav = bar;
+    fab = button;
+    scroller = null;
+    if (!nav) return;
+    if (!style) {
+      style = document.createElement("style");
+      style.textContent = css;
+    }
+    if (!style.isConnected) document.head.append(style);
+    pin(nav, "data-xen-bar", fab);
+    mark(nav, "data-xen-tabs");
+    if (fab) {
+      sharedLayer();
+      pin(fab, "data-xen-compose", nav);
+      mark(fab, "data-xen-plus");
+    }
+    show();
+  }
+
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    // Background WebViews can stop delivering animation frames during a
+    // navigation. Batch the DOM changes without depending on a paint.
+    setTimeout(refresh, 0);
+  }
+
+  // Follow the main scrolling surface only. A nested carousel, sheet or
+  // scrolling conversation must not move the controls beneath it.
+  function scroll({target}) {
+    if (!nav || blocked.test(location.pathname)) return;
+    if (scroller !== target) {
+      if (target !== document) {
+        if (target.clientHeight < innerHeight * .55 || target.clientWidth < innerWidth * .75 ||
+            target.closest(outside)) return;
+        if (!target.matches('main,[role="main"],[data-testid="primaryColumn"]') &&
+            !target.querySelector('main,article')) return;
+      }
+      scroller = target;
+      anchor = 0;
+    }
+    const y = Math.max(0, target === document ? scrollY : target.scrollTop);
+    if (y > 8 && Math.abs(y - anchor) < 12) return;
+    const state = y <= 8 || y < anchor ? "shown" : "hidden";
+    const root = document.documentElement;
+    if (root.getAttribute("data-xen-nav") !== state) root.setAttribute("data-xen-nav", state);
+    anchor = y;
+  }
+
+  window[key] = schedule;
+  document.addEventListener("scroll", scroll, {capture: true, passive: true});
+  document.addEventListener("focusin", e => {
+    if (nav?.contains(e.target)) show();
+  });
+  for (const event of ["resize", "pageshow", "popstate", "fullscreenchange"]) {
+    window.addEventListener(event, schedule);
+  }
+  window.navigation?.addEventListener("navigatesuccess", schedule);
+  // Ignore timeline churn. Recheck on route changes, replacement of the
+  // controls, or a new mobile navigation subtree (including late hydration).
+  new MutationObserver(changes => {
+    if (pending || !phone.matches) return;
+    if (path !== location.pathname || (nav && !nav.isConnected) || (fab && !fab.isConnected)) return schedule();
+    if (blocked.test(path)) return;
+    for (const change of changes) {
+      if (nav && nav.contains(change.target)) return schedule();
+      if (nav && fab) {
+        for (const removed of change.removedNodes) {
+          if (removed.contains(nav) || removed.contains(fab) || removed === style) return schedule();
+        }
+        continue;
+      }
+      if (change.target.closest?.('nav,[role="navigation"]')) return schedule();
+      for (const added of change.addedNodes) {
+        if (added.nodeType === 1 && (added.matches(controls) || added.querySelector(controls))) return schedule();
+      }
+    }
+  }).observe(document, {subtree: true, childList: true});
+  schedule();
+}

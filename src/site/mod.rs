@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod login;
+mod preview;
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;
 
@@ -19,6 +20,11 @@ const BACKGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x000000);
 const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
 const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x536471, 0x8b98a5);
 const BLUE: AdaptiveColor = AdaptiveColor::rgb(0x006fb9, 0x1d9bf0);
+const SLOW_START_SECONDS: u8 = 8;
+
+// Android can finish the document while X is still showing its logo. Ask
+// only whether interactive UI is visible, never for text or form values.
+const CHECK_READY: &str = include_str!("ready.js");
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -34,6 +40,7 @@ struct Browser {
     screen: Signal<Screen>,
     page: Stored<Option<Page>>,
     protected: Stored<bool>,
+    signing_in: Stored<bool>,
     back_available: Stored<bool>,
     notice: Signal<Option<&'static str>>,
 }
@@ -114,10 +121,26 @@ impl Browser {
         if !matches!(self.screen.get(), Screen::Website(_)) {
             return;
         }
-        // A form can still be visible while its destination loads. Protect
-        // sensitive pages immediately and release only on a completed page.
-        if page.protected() || !loading {
-            self.protect_screen(page.protected());
+        // Discard the old image even if X immediately redirects away from
+        // sign-in, before Android finishes loading the login document.
+        #[cfg(target_os = "android")]
+        if page.protected()
+            && !self.signing_in.get()
+            && (!self.protected.get() || self.page.get().is_none())
+        {
+            android::preview::clear();
+        }
+        // X can move a signed-out user to a landing page outside /i/flow
+        // while the page still asks for their email, password or a code.
+        if page == Page::Login {
+            self.signing_in.replace(true);
+        } else if page == Page::Home && !loading {
+            self.signing_in.replace(false);
+        }
+        // The previous form may still be visible during a page load.
+        let protect = page.protected() || self.signing_in.get();
+        if protect || !loading {
+            self.protect_screen(protect);
         }
         if loading {
             return;
@@ -127,10 +150,9 @@ impl Browser {
             return;
         }
         match page {
-            Page::Home => {
-                // Home is a start-page hint. Only X decides whether to show
-                // posts, a sign-in flow or a verification prompt.
-                // Record it in navigation order, even on a fast redirect.
+            Page::Home if !login::saved() => {
+                // Persist a new session once. Reopening an existing session
+                // doesn't need a preference write or a forced cookie flush.
                 if let Err(message) = login::remember() {
                     self.notify(message);
                 }
@@ -157,25 +179,48 @@ impl Browser {
     }
 
     fn website(self, initial: &'static str) -> View {
-        let loading = signal(true);
-        let slow = signal(false);
-        set_timeout(Duration::from_secs(9), move || slow.set(true));
+        self.signing_in.replace(initial == login::LOGIN);
+        // Count only foreground seconds. None ends startup checks for this
+        // WebView, including when returning from the background.
+        let waiting = signal(Some(0u8));
+        let preview = preview::Preview::start(initial);
+        let reload = move || {
+            preview.dismiss();
+            waiting.set(Some(0));
+            self.load(initial);
+        };
+        #[cfg(target_os = "android")]
+        let reply = stored(0u64);
         // History-only navigations can skip both WebView callbacks. Keep the
         // URL classification local and pause the check in the background.
         spawn(async move {
+            #[cfg(target_os = "android")]
+            let mut recorder = android::preview::Recorder::default();
             loop {
                 timer(Duration::from_secs(1)).await;
                 if lifecycle() != nsh_core::platform::Lifecycle::Active {
                     continue;
                 }
+                if let Some(seconds) = waiting.get() {
+                    if seconds < SLOW_START_SECONDS {
+                        waiting.set(Some(seconds + 1));
+                    }
+                    if keyboard_height().0 > 0. {
+                        preview.dismiss();
+                    }
+                    self.view.inject_java_script(CHECK_READY);
+                }
                 if let Some(node) = self.view.node()
                     && let Some(status) = login::page_status(node).await
+                    && let Some(page) = status.page
                 {
-                    if status.progress == 100 {
-                        loading.set(false);
+                    if page != Page::Home {
+                        preview.dismiss();
                     }
-                    if let Some(page) = status.page {
-                        self.navigated(page, status.can_go_back, status.progress < 100);
+                    self.navigated(page, status.can_go_back, status.progress < 100);
+                    #[cfg(target_os = "android")]
+                    if waiting.get().is_none() {
+                        recorder.tick(self, status.home_scroll, reply).await;
                     }
                 }
             }
@@ -184,22 +229,48 @@ impl Browser {
             .test_id("x.com")
             .element_ref(&self.view)
             .flex_1()
+            .pointer_events(move || {
+                if preview.showing() {
+                    PointerEvents::None
+                } else {
+                    PointerEvents::Auto
+                }
+            })
+            .accessibility_elements_hidden(move || preview.showing())
             .java_script_enabled(true)
             .allow_navigation(["x.com"])
             // On Android the early hook can run on the previous document.
             // Installing again after load is safe and covers that race.
             .injected_java_script_before_content(FILTER.to_owned())
             .injected_java_script(FILTER.to_owned())
+            .on_message(move |message: &str| {
+                // No account or post data. Session state and screenshot
+                // protection still come from Android navigation.
+                if message == "xen:ready" {
+                    preview.dismiss();
+                    waiting.set(None);
+                }
+                #[cfg(target_os = "android")]
+                if let Some(ticket) = message
+                    .strip_prefix("xen:preview:")
+                    .and_then(|s| s.parse().ok())
+                {
+                    reply.replace(ticket);
+                }
+            })
             .on_navigation_state_change(move |event: &WebNavigation| {
                 let Some(page) = login::page(&event.url) else {
                     self.screen
                         .set(Screen::Failed("This page is outside x.com."));
                     return;
                 };
-                if !event.loading {
-                    loading.set(false);
+                if page != Page::Home {
+                    preview.dismiss();
                 }
                 self.navigated(page, event.can_go_back, event.loading);
+                if !event.loading && waiting.get().is_some() {
+                    self.view.inject_java_script(CHECK_READY);
+                }
             })
             .on_error(move |message: &str| {
                 if message.contains("not granted") || message.contains("ERR_ACCESS_DENIED") {
@@ -215,17 +286,41 @@ impl Browser {
         view()
             .flex_1()
             .child(when(
-                move || loading.get() && slow.get() && keyboard_height().0 == 0.,
+                move || waiting.get().is_some_and(|s| s >= 2) && keyboard_height().0 == 0.,
+                || {
+                    let bar = view()
+                        .role(AccessibilityRole::Progressbar)
+                        .label("Loading X")
+                        .h(px(2.))
+                        .bg(BLUE);
+                    if reduce_motion() {
+                        bar
+                    } else {
+                        bar.animate_pulse()
+                    }
+                },
+            ))
+            .child(when(
+                move || {
+                    waiting.get() == Some(SLOW_START_SECONDS)
+                        && !preview.showing()
+                        && keyboard_height().0 == 0.
+                },
                 move || {
                     view()
                         .flex_row()
                         .items_center()
                         .px_4()
                         .child(text("X is still loading.").flex_1().text_color(MUTED))
-                        .child(action("Reload", move || self.load(initial)))
+                        .child(action("Reload", reload))
                 },
             ))
-            .child(x)
+            .child(
+                view()
+                    .flex_1()
+                    .child(x)
+                    .child(preview.overlay(waiting, reload)),
+            )
     }
 
     fn confirm_sign_out(self) {
@@ -233,7 +328,7 @@ impl Browser {
             spawn(async move {
                 let answer = nsh_base::alert_dialog()
                     .title("Sign out of Xen?")
-                    .description("Remove x.com cookies and site data from Xen on this device. Other apps and browsers stay signed in.")
+                    .description("Remove the saved Home preview, x.com cookies and site data from Xen on this device. Other apps and browsers stay signed in.")
                     .cancel("cancel", "Cancel")
                     .destructive("clear", "Sign out")
                     .close_on_backdrop_press(true)
@@ -303,6 +398,7 @@ pub fn root() -> View {
         screen: signal(Screen::Preparing),
         page: stored(None),
         protected: stored(true),
+        signing_in: stored(false),
         back_available: stored(false),
         notice: signal(None),
     };

@@ -69,6 +69,10 @@ fn a_slow_connection_offers_reload_and_gives_the_form_room_above_the_keyboard() 
     );
     app.set_environment("keyboard closes", |env| env.keyboard_height = Points(0.))?;
     app.press("Reload")?;
+    app.wait(Duration::from_secs(1))?;
+    assert!(!app.screen().shows("Reload"));
+    app.wait(Duration::from_secs(8))?;
+    app.wait_for("Reload")?;
     assert_eq!(app.screen().id("id:x.com")?, original);
     assert!(network.requests().is_empty());
     Ok(())

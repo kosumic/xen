@@ -14,6 +14,13 @@ use std::{
 struct WebView {
     url: &'static str,
     protected: bool,
+    preview: bool,
+}
+
+pub(super) fn saved_preview() -> Option<nsh_core::element::ImageSrc> {
+    CURRENT
+        .with_borrow(|view| view.lock().unwrap().preview)
+        .then(|| nsh_core::element::ImageSrc::rgba(1, 1, [0, 0, 0, 255]))
 }
 
 thread_local! {
@@ -43,10 +50,31 @@ fn navigate(app: &mut Headless, url: &'static str) -> Result<(), String> {
     app.wait(Duration::from_millis(1100))
 }
 
+fn controls_appear(app: &mut Headless) -> Result<(), String> {
+    let id = app.screen().id("id:x.com")?;
+    app.engine().control().dispatch_event(
+        id,
+        nsh_core::EventKind::Message,
+        nsh_core::EventPayload::Map(vec![(
+            "data",
+            nsh_core::PayloadValue::Str("xen:ready".into()),
+        )]),
+    );
+    app.wait(Duration::from_millis(100))
+}
+
 fn start(storage: Arc<MemoryStorage>) -> Result<(Headless, Arc<StubNetwork>), String> {
+    launch(storage, false)
+}
+
+fn launch(
+    storage: Arc<MemoryStorage>,
+    preview: bool,
+) -> Result<(Headless, Arc<StubNetwork>), String> {
     let view = Arc::new(Mutex::new(WebView {
-        url: login::LOGIN,
+        url: if preview { login::HOME } else { login::LOGIN },
         protected: false,
+        preview,
     }));
     CURRENT.set(view.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
@@ -66,6 +94,125 @@ fn start(storage: Arc<MemoryStorage>) -> Result<(Headless, Arc<StubNetwork>), St
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:x.com")?;
     Ok((app, network))
+}
+
+#[test]
+fn saved_home_yields_to_the_live_page_or_to_a_manual_dismissal() -> Result<(), String> {
+    for manual in [false, true] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, network) = launch(storage, true)?;
+        let id = app.screen().id("id:x.com")?;
+        app.wait_for("Saved Home · Updating…")?;
+        navigate(&mut app, login::HOME)?;
+        app.wait_for("Show live")?;
+        if manual {
+            app.press("Show live")?;
+            assert!(!app.screen().shows("Show live"));
+        }
+        controls_appear(&mut app)?;
+        assert!(app.screen().texts().is_empty());
+        assert_eq!(app.screen().id("id:x.com")?, id);
+        assert!(network.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(), String> {
+    let (app, _) = launch(MemoryStorage::new([]), true)?;
+    assert!(!app.screen().shows("Show live"));
+    for url in [
+        login::LOGIN,
+        "https://x.com/account/access",
+        "https://x.com/i/chat",
+        "https://x.com/settings",
+    ] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = launch(storage, true)?;
+        app.wait_for("Show live")?;
+        navigate(&mut app, url)?;
+        assert!(!app.screen().shows("Show live"));
+        navigate(&mut app, login::HOME)?;
+        assert!(!app.screen().shows("Show live"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stalled_page_keeps_the_preview_and_offers_reload_and_show_live() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, true)?;
+    app.wait_for("Show live")?;
+    app.wait(Duration::from_secs(9))?;
+    app.wait_for("Reload")?;
+    assert!(app.screen().shows("Show live"));
+    app.press("Reload")?;
+    assert!(!app.screen().shows("Show live"));
+    Ok(())
+}
+
+#[test]
+fn a_loaded_document_with_only_the_logo_still_offers_recovery() -> Result<(), String> {
+    let storage = MemoryStorage::new([]);
+    let (mut app, network) = start(storage.clone())?;
+    let before = storage.entries();
+    let page = app.screen().id("id:x.com")?;
+    // WebView already reports a complete document, but X hasn't drawn its UI.
+    navigate(&mut app, login::LOGIN)?;
+    assert!(!app.screen().shows("Reload"));
+    app.wait(Duration::from_secs(8))?;
+    app.wait_for("Reload")?;
+    controls_appear(&mut app)?;
+    assert!(!app.screen().shows("Reload"));
+    assert!(protected());
+    assert_eq!(storage.entries(), before);
+    app.wait(Duration::from_secs(12))?;
+    assert!(app.screen().texts().is_empty());
+    assert_eq!(app.screen().id("id:x.com")?, page);
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn public_sign_in_redirects_stay_protected_until_home() -> Result<(), String> {
+    let (mut app, _) = start(MemoryStorage::new([]))?;
+    for url in [
+        login::LOGIN,
+        "https://x.com/",
+        "https://x.com/i/login",
+        "https://x.com/continue?step=sign-in",
+    ] {
+        navigate(&mut app, url)?;
+        assert!(protected(), "{url}");
+    }
+    navigate(&mut app, login::HOME)?;
+    assert!(!protected());
+    navigate(&mut app, "https://x.com/lee/status/42")?;
+    assert!(!protected());
+    Ok(())
+}
+
+#[test]
+fn a_saved_session_can_redirect_through_login_before_the_document_finishes() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, true)?;
+    app.wait_for("Show live")?;
+    let id = app.screen().id("id:x.com")?;
+    app.engine().control().dispatch_event(
+        id,
+        nsh_core::EventKind::NavigationStateChange,
+        nsh_core::EventPayload::Map(vec![
+            ("url", nsh_core::PayloadValue::Str(login::LOGIN.into())),
+            ("loading", nsh_core::PayloadValue::Bool(true)),
+        ]),
+    );
+    app.wait(Duration::from_millis(50))?;
+    assert!(!app.screen().shows("Show live"));
+    navigate(&mut app, "https://x.com/continue")?;
+    assert!(protected());
+    navigate(&mut app, login::HOME)?;
+    assert!(!protected());
+    Ok(())
 }
 
 #[test]
@@ -180,6 +327,7 @@ fn saved_website_and_reader_sessions_remain_signed_in_on_upgrade() -> Result<(),
             Some(marker)
         );
         navigate(&mut app, login::HOME)?;
+        controls_appear(&mut app)?;
         app.wait(Duration::from_secs(12))?;
         assert!(app.screen().texts().is_empty());
         assert_eq!(app.screen().count("id:x.com")?, 1);

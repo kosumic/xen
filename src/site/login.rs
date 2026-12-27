@@ -1,5 +1,5 @@
-//! Only WebView handles the first-party session. The app stores a choice of
-//! starting page, never an account identifier, password, URL or cookie.
+//! Only WebView handles the first-party session. The start-page preference
+//! contains no account identifier, password, URL or cookie.
 use nsh_core::storage::Storage;
 use url::Url;
 
@@ -28,6 +28,8 @@ pub(super) struct PageStatus {
     pub progress: i32,
     pub page: Option<Page>,
     pub can_go_back: bool,
+    #[cfg(target_os = "android")]
+    pub home_scroll: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,7 +90,7 @@ pub(super) async fn open() -> Result<&'static str> {
     if saved() {
         return Ok(HOME);
     }
-    save(UNFINISHED)?;
+    forget()?;
     #[cfg(target_os = "android")]
     super::android::clear().await?;
     Ok(LOGIN)
@@ -99,5 +101,7 @@ pub(super) fn remember() -> Result<()> {
 }
 
 pub(super) fn forget() -> Result<()> {
+    #[cfg(target_os = "android")]
+    super::android::preview::clear();
     save(UNFINISHED)
 }

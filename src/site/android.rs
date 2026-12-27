@@ -1,5 +1,8 @@
 //! Android's app-private WebView. No form contents, external browser profiles
 //! or other applications are involved.
+mod keystore;
+pub(super) mod preview;
+
 use nsh::{
     jni::{
         self, JNIEnv,
@@ -32,44 +35,60 @@ fn manager<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JObject<'a>> {
     .l()
 }
 
+// NSH wraps the WebView in a single-child native view.
+fn web_view<'a>(
+    env: &mut JNIEnv<'a>,
+    node: nsh_core::NodeId,
+) -> jni::errors::Result<Option<JObject<'a>>> {
+    let Some(host) = native_view(env, node)? else {
+        return Ok(None);
+    };
+    if !env.is_instance_of(host.as_obj(), "android/view/ViewGroup")? {
+        return Ok(None);
+    }
+    let page = env
+        .call_method(
+            host.as_obj(),
+            "getChildAt",
+            "(I)Landroid/view/View;",
+            &[JValue::Int(0)],
+        )?
+        .l()?;
+    if page.is_null() || !env.is_instance_of(&page, "android/webkit/WebView")? {
+        return Ok(None);
+    }
+    Ok(Some(page))
+}
+
+fn location(env: &mut JNIEnv<'_>, page: &JObject<'_>) -> jni::errors::Result<Option<String>> {
+    let url = env
+        .call_method(page, "getUrl", "()Ljava/lang/String;", &[])?
+        .l()?;
+    if url.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(&JString::from(url))?.into()))
+}
+
 /// History changes within a document can skip both NSH navigation callbacks.
-/// Read only the current top-level location and Android's loading estimate.
 pub(crate) async fn page_status(node: nsh_core::NodeId) -> Option<PageStatus> {
     on_ui(move |env| {
-        // NSH wraps the WebView in a single-child native view.
-        let Some(host) = native_view(env, node)? else {
+        let Some(page) = web_view(env, node)? else {
             return Ok(None);
         };
-        if !env.is_instance_of(host.as_obj(), "android/view/ViewGroup")? {
-            return Ok(None);
-        }
-        let page = env
-            .call_method(
-                host.as_obj(),
-                "getChildAt",
-                "(I)Landroid/view/View;",
-                &[JValue::Int(0)],
-            )?
-            .l()?;
-        if page.is_null() || !env.is_instance_of(&page, "android/webkit/WebView")? {
-            return Ok(None);
-        }
         let progress = env.call_method(&page, "getProgress", "()I", &[])?.i()?;
-        let url = env
-            .call_method(&page, "getUrl", "()Ljava/lang/String;", &[])?
-            .l()?;
         let can_go_back = env.call_method(&page, "canGoBack", "()Z", &[])?.z()?;
-        let page = if url.is_null() {
-            None
+        let url = location(env, &page)?;
+        let home_scroll = if url.as_deref() == Some(login::HOME) && progress == 100 {
+            Some(env.call_method(&page, "getScrollY", "()I", &[])?.i()?)
         } else {
-            let url = JString::from(url);
-            let location = env.get_string(&url)?;
-            login::page(&location.to_string_lossy())
+            None
         };
         Ok(Some(PageStatus {
             progress,
-            page,
+            page: url.as_deref().and_then(login::page),
             can_go_back,
+            home_scroll,
         }))
     })
     .await

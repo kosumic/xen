@@ -11,7 +11,23 @@
   main > * {padding:.6em;border-bottom:1px solid #888}
 </style>
 <p id="result">Checking timeline…</p>
+<header>
+  <a href="/i/premium_sign_up?ref=home" id="topOffer">Subscribe</a>
+  <a href="/alex/superfollows/subscribe" id="creator">Subscribe</a>
+  <a href="https://example.org/i/premium_sign_up" id="external">Premium</a>
+  <nav><a href="/i/premium_sign_up" id="menu">Premium</a></nav>
+  <button id="plainSubscribe">Subscribe</button>
+</header>
+<aside><div data-testid="premiumUpsell" id="upsell">Try Premium</div></aside>
+<div data-testid="TopNavBar"><a id="verifiedSales" href="/i/verified-choose">Upgrade</a></div>
+<div role="dialog"><button id="confirmation" data-testid="premiumSignup">Subscribe</button></div>
 <main>
+  <div data-testid="cellInnerDiv" id="saleRow"><div data-testid="premiumUpsell">Premium</div></div>
+  <article id="creatorPost">
+    <div data-testid="tweetText"><a id="sharedLink" href="/i/premium_sign_up">Subscribe</a></div>
+  </article>
+  <article id="adMarker"><span data-testid="promotedBadge"></span>Sponsored post</article>
+  <div data-testid="trend" id="adTrend"><span data-testid="adIndicator"></span>Sponsored trend</div>
   <article data-testid="tweet" id="organic">
     <span data-testid="placementTracking"></span>
     <div data-testid="User-Name"><span>Ad</span></div>
@@ -105,6 +121,23 @@
     visible("dialog","articleBody");
     visible("inlineDialog","quotedPost","trendMention");
     hidden("inlineAd","paidText","china","sponsor","move");
+    hidden("adMarker","adTrend","topOffer","verifiedSales","upsell","saleRow");
+    visible("creator","external","menu","plainSubscribe","confirmation","creatorPost","sharedLink");
+    byId("topOffer").href = "/i/premium_sign_up/history";
+    byId("upsell").removeAttribute("data-testid");
+    byId("verifiedSales").href = "/sam/superfollows/subscribe";
+    await wait();
+    visible("topOffer","upsell","verifiedSales");
+    byId("topOffer").href = "/i/premium_sign_up";
+    await wait();
+    hidden("topOffer");
+    byId("creatorPost").append(byId("topOffer"));
+    byId("saleRow").innerHTML = "<article>Ordinary post replacing a sales card</article>";
+    await wait();
+    visible("topOffer","saleRow");
+    document.querySelector("header").append(byId("topOffer"));
+    await wait();
+    hidden("topOffer");
     byId("moving").setAttribute("data-testid","cellInnerDiv");
     await wait();
     hidden("moving");
@@ -148,16 +181,16 @@
     visible("late","dynamic");
     if (/^https?:$/.test(location.protocol)) {
       const original = location.href;
-      for (const path of ["/messages/1","/i/chat","/compose/post","/settings","/i/flow/login","/account/access"]) {
+      for (const path of ["/messages/1","/i/chat","/compose/post","/settings","/i/flow/login","/account/access","/i/premium_sign_up","/i/authorize"]) {
         history.replaceState({}, "", path);
         byId("meta").textContent = "Ad";
         await wait();
-        visible("dynamic");
+        visible("dynamic","topOffer");
       }
       history.replaceState({}, "", original);
       byId("meta").setAttribute("dir","auto");
       await wait();
-      hidden("dynamic");
+      hidden("dynamic","topOffer");
     }
     result.textContent = "PASS · " + count + " checks";
     result.className = "pass";

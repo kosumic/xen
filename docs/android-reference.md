@@ -1,0 +1,46 @@
+# X for Android and Xen
+
+Xen uses X’s mobile website for the live account and feed. The official Android package has its own timeline data layer, layout components and background services. This explains why the two apps can differ even when they display the same account.
+
+## What the reference shows
+
+I inspected [X 12.19.1-release.0 from APKMirror](https://www.apkmirror.com/apk/x-corp/twitter/x-12-19-1-release-0-release/x-12-19-1-release-0-android-apk-download/) (`com.twitter.android`, version code `312191000`). The base APK and the ARM64, English and xhdpi splits had one matching signer. Its SHA-256 fingerprint matches [X’s published Android app association](https://x.com/.well-known/assetlinks.json).
+
+```text
+0F:D9:A0:CF:B0:7B:65:95:09:97:B4:EA:EB:DC:53:93:13:92:39:1A:A4:06:53:8A:3B:04:07:3B:C2:CE:2F:E9
+```
+
+The evidence below comes from the manifest, packaged layout XML, resource values and named components in the app. A packaged feature can be disabled or vary by account. The emulator reached X’s signed-out screens. The signed-in layout comparison uses the supplied screenshot.
+
+| Area | Evidence in X | How Xen handles it |
+| --- | --- | --- |
+| Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Reopen the existing WebView session. During a cold launch, show one encrypted, read-only Home image while X loads. The APK does not establish that X saves screenshots. |
+| Main navigation | `main_activity_app_bar` contains a drawer, an app bar, `BottomBarsContainer` and `MainBadgeableTabLayout`. The Home layout references `main_tabs_height`, which resolves to 56 dp. | Use the website’s own tabs and reserve Android’s gesture inset once. Android Back navigates inside X and leaves the app from Home. |
+| Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
+| Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
+| Reading and posting | Dedicated activities handle profiles, post detail, search filters, bookmarks, drafts, composition and image editing. | Use the corresponding website screens when available. Native draft storage and photo editing can differ. |
+| Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play media through WebView. Xen has no independent background player or native offline video library. |
+| Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
+| Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
+
+## Bottom bar measurement
+
+In the 960 × 2142 reference, the bar divider is near y = 1961 and the icons are centered near y = 2025. At the emulator’s 2.25 pixels per dp, a 56 dp bar above a 54 px gesture inset places the divider at y = 1962 and centers the icons at y = 2025. This checks the host spacing. X’s web controls can have different heights across releases and devices.
+
+## Startup and privacy
+
+Android’s [page-finished callback](https://developer.android.com/reference/android/webkit/WebViewClient#onPageFinished(android.webkit.WebView,%20java.lang.String)) can arrive before an interactive screen is visible. On two public sign-in loads, the document finished in about 1–2 seconds and the choices appeared after about 9 seconds. These observations describe an emulator running the public sign-in page. They do not predict a signed-in phone’s load time.
+
+Xen waits for visible controls and keeps the live page mounted behind a labeled preview. The image uses [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and an app-private [cache directory excluded from Auto Backup](https://developer.android.com/identity/data/autobackup). Read the [usage and privacy notes](../README.md#session-privacy) for limitations. Xen retains its own app ID and signing key. The X installer, resources and executable code are separate from Xen’s build.
+
+## What was checked in Xen 0.6.2
+
+The Android 16 emulator ran a separate ARM64 test package with local, generated posts. Its Home page could delay loading, open a dialog, switch routes or sign out. The production APK allows x.com only.
+
+- The signed Xen APK reached X’s public sign-in page without entering credentials. X redirected away from the initial login path before showing the email field. Android kept screenshot protection on through that redirect. The loading indicator cleared when the controls appeared.
+- After a cold restart, the saved Home image preserved the scrolled position. Taps on it had no effect on the underlying page. **Show live** dismissed the image, and visible controls dismissed it automatically.
+- An overlay, menu, password form, messages route and Home URL with a query left the previous encrypted file unchanged. A verification redirect and sign-out removed the file. A delayed write that finished after sign-out discarded its image.
+- A damaged file was rejected, and a later Home visit produced a new preview. The app can start without any preview.
+- The [filter fixture](../tests/filter.html) passed 92 checks inside Android WebView. They cover promotion markers, ordinary posts and quotes, creator subscriptions, signup offers, reused cells and protected routes.
+
+These checks use controlled examples. They cannot establish that every promotion in a signed-in timeline will be recognized.

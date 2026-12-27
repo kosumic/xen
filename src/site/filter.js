@@ -3,18 +3,23 @@ function filterTimeline() {
   const key = Symbol.for("dev.kosumi.xen.filter");
   if (window[key]) return window[key]();
 
-  const enabled = () => !/^\/(?:login|logout|signup|i\/(?:flow|chat|oauth2)|account|settings|messages|compose)(?:\/|$)/i.test(location.pathname);
+  const enabled = () => !/^\/(?:login|logout|signup|i\/(?:flow|chat|oauth2|authorize|premium_sign_up|verified-choose)|account|settings|messages|compose)(?:\/|$)/i.test(location.pathname);
   const cell = '[data-testid="cellInnerDiv"]';
   const post = 'article,[data-testid="tweet"]';
   const item = post + ',[data-testid="trend"],[data-testid="UserCell"]';
   const placement = '[data-testid="placementTracking"]';
   const marker = [
     "promotedIndicator", "promotedTweet", "promotedTrend", "promotedUser",
-    "promotedVideo", "paidPartnership", "sponsoredIndicator", "adBadge"
+    "promotedVideo", "paidPartnership", "sponsoredIndicator", "adBadge",
+    "promotedBadge", "adIndicator", "sponsoredTweet"
   ].map(id => '[data-testid="' + id + '" i]').join(",");
-  const scope = [cell, item, marker].join(",");
+  const offer = '[data-testid="premiumUpsell" i],[data-testid="premium-signup" i],[data-testid="premiumSignup" i]';
+  const signup = 'a[href*="/i/premium_sign_up"],a[href*="/i/verified-choose"]';
+  const sales = [offer, signup].join(",");
+  const scope = [cell, item, marker, sales].join(",");
   const content = '[data-testid="tweetText"]';
   const protectedArea = 'form,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[contenteditable="true"]';
+  const keepOffer = [protectedArea, item, 'nav,[role="navigation"],[role="menu"]'].join(",");
   const ignore = [
     content, '[data-testid="User-Name"]', '[data-testid="card.wrapper"]',
     '[data-testid="tweetPhoto"]', 'a', 'button', '[role="link"]',
@@ -33,6 +38,19 @@ function filterTimeline() {
   function quoted(node, unit) {
     const link = node.closest('a,[role="link"]');
     return link && link !== unit && unit.contains(link);
+  }
+
+  // Only X's own sales controls. "Subscribe" can also belong to a creator.
+  function premiumOffer(node) {
+    if (node.closest(keepOffer)) return false;
+    if (node.matches(offer)) return true;
+    if (!node.closest('header,[role="banner"],[data-testid="TopNavBar" i],aside,[role="complementary"]')) return false;
+    try {
+      const url = new URL(node.href);
+      return url.origin === location.origin && /^\/i\/(?:premium_sign_up|verified-choose)\/?$/.test(url.pathname);
+    } catch {
+      return false;
+    }
   }
 
   function promotion(root, unit) {
@@ -89,6 +107,10 @@ function filterTimeline() {
 
   function update(root) {
     if (!root.isConnected) return;
+    if (root.matches(sales)) {
+      display(root, premiumOffer(root));
+      return;
+    }
     if (!root.matches(cell)) {
       display(root, promotion(root, root.matches(item) ? root : null));
       return;
@@ -99,7 +121,8 @@ function filterTimeline() {
     // contain an entire thread, so never hide it for a single promoted post.
     if (units.length <= 1) {
       if (units.length) display(units[0], false);
-      display(root, promotion(root, units[0]));
+      const upsell = !units.length && root.querySelector(offer);
+      display(root, (upsell && premiumOffer(upsell)) || promotion(root, units[0]));
     } else {
       display(root, false);
       for (const unit of units) display(unit, promotion(unit, unit));
@@ -107,7 +130,7 @@ function filterTimeline() {
   }
 
   function queue(node, pending) {
-    const root = node.closest(cell) || node.closest(item) || node.closest(marker);
+    const root = node.closest(cell) || node.closest(item) || node.closest(marker) || node.closest(sales);
     if (root) pending.add(root);
     return !!root;
   }
@@ -132,6 +155,7 @@ function filterTimeline() {
       for (const change of changes) {
         const node = change.target.nodeType === 1 ? change.target : change.target.parentElement;
         if (change.attributeName === "style" && !hidden.has(node)) continue;
+        if (change.attributeName === "href" && !hidden.has(node) && !node.matches(signup)) continue;
         if (node && queue(node, pending)) continue;
         if (node && (change.type === "attributes" || node.matches(placement))) {
           collect(node, pending);
@@ -141,16 +165,21 @@ function filterTimeline() {
       }
     }
     for (const node of hidden.keys()) {
-      if (!node.isConnected || !node.matches(scope)) display(node, false);
+      if (!node.isConnected || !node.matches(scope) || (node.matches(sales) && !premiumOffer(node))) {
+        display(node, false);
+      }
     }
     pending.forEach(update);
   }
 
-  // Run once per document, even when an in-page navigation fires both hooks.
-  window[key] = () => refresh();
+  // The document-start, load and history hooks can all see the same feed.
+  // The observer handles new rows. Rescan only when leaving a paused page.
+  window[key] = () => {
+    if (paused || !enabled()) refresh();
+  };
   new MutationObserver(refresh).observe(document, {
     subtree: true, childList: true, characterData: true,
-    attributeFilter: ["data-testid", "role", "aria-label", "title", "dir", "style", "aria-modal", "contenteditable"]
+    attributeFilter: ["data-testid", "role", "aria-label", "title", "dir", "style", "aria-modal", "contenteditable", "href"]
   });
   refresh();
 }

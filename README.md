@@ -4,22 +4,27 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 
 ## Using Xen
 
-- The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. Xen 0.6 removes the native timeline, mode switch, offline demo and separate profile and feed requests.
+- The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. [The Android comparison](docs/android-reference.md) describes the differences from the official app.
 - Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site and exits from Home.
+- After Android closes Xen, **Saved Home** can show your last eligible Home screen while the live page loads. It’s read-only. Choose **Show live** to dismiss it. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview disappears when X shows controls or leaves Home.
 - Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
 - If the site fails to load, reconnect and choose **Try again**. **Clear local session** on the error screen asks for confirmation before removing cookies and site storage from Xen. It leaves other apps and browsers signed in.
 
 ## Local ad filtering
 
-Filtering is on automatically. [The filter](src/site/filter.js) hides posts, trends and suggested accounts with recognized ad labels or promotion markers. It also checks post text for common sponsorship disclosures such as `#ad` and `#sponsored`. It checks newly loaded rows as you scroll and restores rows that X reuses for ordinary posts. Filtering pauses on sign-in, account verification, settings, message and composer pages.
+Filtering is on automatically. [The filter](src/site/filter.js) hides posts, trends and suggested accounts with recognized ad labels or promotion markers. It also checks post text for common sponsorship disclosures such as `#ad` and `#sponsored`. It checks newly loaded rows as you scroll and restores rows that X reuses for ordinary posts. Filtering pauses on sign-in, account verification, settings, message, composer and Premium signup pages.
 
-This changes what appears on screen. X can still load its resources and count impressions. Unlabeled promotions and new layouts can slip through, and posts discussing sponsorship tags may be hidden.
+Xen also hides recognized X Premium offers in the header and sidebar. It keeps creator subscription buttons and shared links. This changes what appears on screen. X can still load its resources and count impressions. Unlabeled promotions, embedded video ads and new layouts can slip through, and posts discussing sponsorship tags may be hidden.
 
 ## Session privacy
 
-Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and leaves credentials, cookies and posts in the WebView. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
+Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an optional encrypted preview. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
 
-You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup and on recognized sign-in, verification and account settings pages.
+The preview can contain visible posts and account details. Xen samples the WebView only at the exact Home URL after scrolling stops. It checks for a visible post and skips recognized forms, keyboards, dialogs and menus. Xen encrypts the image with AES-GCM using an Android Keystore key. Only the encrypted file goes into Xen’s private cache. Xen rejects images older than 24 hours on load and clears the preview when it detects sign-out or you clear the local session. Android can reclaim the cache at any time.
+
+The preview can appear before X rechecks a previous session. Anyone who can open Xen on your unlocked device may see it. A website layout change or a prompt that appears without a route change can evade the checks. Clearing Xen’s cache in Android settings removes the saved image. A later Home visit can create another one.
+
+You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup, through sign-in redirects until Home opens, and on recognized verification and account settings pages.
 
 Xen uses the page address to decide when to protect the screen. It checks for in-page navigation once a second while active. A prompt can appear in a capture before the next check or if the address stays the same.
 
@@ -50,6 +55,6 @@ nix develop -c ./scripts/package-android.sh --out dist
 
 [src/lib.rs](src/lib.rs) registers the app. [src/site](src/site) handles the WebView, Android Back, session recovery, load errors and the local filter.
 
-Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
+Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
 
 Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.

@@ -5,6 +5,7 @@ mod android;
 mod decode;
 pub mod login;
 mod operations;
+pub mod reader;
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;
 mod transport;

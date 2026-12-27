@@ -21,6 +21,9 @@ use crate::{
 };
 
 pub const CALLBACK: &str = "dev.kosumi.xen://oauth";
+// The old OAuth transport remains available to the host's synthetic test
+// harness. Android has no developer sign-in or native API network grant.
+pub const DEVELOPER_SIGN_IN: bool = !cfg!(target_os = "android");
 pub const BUILT_IN_CLIENT: Option<&str> = option_env!("X_CLIENT_ID");
 const SCOPES: &str = "tweet.read tweet.write users.read like.write bookmark.read bookmark.write follows.read follows.write media offline.access";
 
@@ -301,6 +304,11 @@ impl Auth {
         let lock = self.gate.get();
         let vault = lock.lock().await;
         let mut record = vault.read().await?;
+        if !DEVELOPER_SIGN_IN {
+            // An upgrade must not reactivate a previous OAuth session.
+            record.session = None;
+            record.pending = None;
+        }
         if !client.is_empty()
             && (record.pending.as_ref().is_some_and(|p| p.client != client)
                 || record.session.as_ref().is_some_and(|s| s.client != client))
@@ -321,7 +329,7 @@ impl Auth {
     }
 
     pub async fn begin(self, client: &str, inbox: bool) -> Result<String> {
-        if self.website().is_some() {
+        if !DEVELOPER_SIGN_IN || self.website().is_some() {
             return Err(Error::Cancelled);
         }
         let pending = Pending::new(client, inbox)?;

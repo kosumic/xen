@@ -940,7 +940,7 @@ fn normal_sign_in_needs_no_developer_setup_and_can_be_cancelled() -> Result<(), 
 fn typing_gives_the_hosted_form_room_and_hides_reload_and_session_check() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Native sign-in (experimental)")?;
     app.wait_for("Check sign-in")?;
     app.set_environment("keyboard opens", |env| env.keyboard_height = Points(320.))?;
     app.wait_for("Hide keyboard")?;
@@ -959,7 +959,7 @@ fn typing_gives_the_hosted_form_room_and_hides_reload_and_session_check() -> Res
 fn incomplete_sign_in_stays_open_across_network_changes() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Native sign-in (experimental)")?;
     app.wait_for("Check sign-in")?;
     assert!(!app.screen().texts().contains(&"Continue"));
     app.press("Check sign-in")?;
@@ -983,7 +983,7 @@ fn incomplete_sign_in_stays_open_across_network_changes() -> Result<(), String> 
 fn slow_sign_in_stays_open_and_reload_keeps_the_original_deadline() -> Result<(), String> {
     let (mut app, network) = start(MemoryStorage::new([]), vec![])?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Native sign-in (experimental)")?;
     app.wait_for("Loading x.com…")?;
     app.wait(Duration::from_secs(9))?;
     app.wait_for("X is still loading. You can wait or reload.")?;

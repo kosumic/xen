@@ -1,52 +1,36 @@
 # Xen for Android
 
-Xen is an independent Android client for X, built in Rust with [Native Shell 0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1). It installs as `dev.kosumi.xen`. The timeline, tabs, search, profiles, post viewer, composer and settings use native NSH components. Only X’s sign-in page uses an Android WebView. There is no TypeScript app, bundled JavaScript runtime or ad SDK.
+Xen is an independent ARM64 Android client for X, built in Rust with [Native Shell 0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1). It installs as `dev.kosumi.xen`. Android builds use X’s own sign-in page and require no developer registration, client ID or API credits.
 
-<img src="docs/welcome.png" alt="Sign in or explore offline" width="220"> <img src="docs/following-light.png" alt="Following timeline in light mode" width="220"> <img src="docs/following-dark.png" alt="Following timeline in dark mode" width="220">
+## Sign in with X
 
-## Sign in with an X account
+1. Choose **Sign in with X** and enter your account details on X’s page. Complete any verification X requests. Navigation stays on `https://x.com`, so external sign-in providers may be unavailable.
+2. When X opens Home, Xen keeps that page and its session in the same Android WebView. X controls the account, timeline and actions. Xen never sends a separate profile request in this mode.
+3. Tap **Read natively** on Home to display the currently loaded posts in a native Rust list. Tap a post to open it on x.com. Use Back or **Continue on x.com** to return to the timeline. Scroll on X for more posts and open the reader again when ready.
+4. **Sign out** in the Xen toolbar clears the local site session. Use X’s own account settings to revoke a session on the server.
 
-1. Tap **Sign in with X**. Xen opens `https://x.com/i/flow/login` in a temporary Android WebView.
-2. Enter your username, email or phone on X’s page. Tap **Hide keyboard** if the keyboard covers **Continue**. Use **Continue** inside X’s form and complete any verification X requests. Navigation is limited to `x.com`, so sign-in with an external provider may be unavailable.
-3. Xen closes the WebView and asks X to confirm the signed-in account. After confirmation, **Following** opens in the native client. Tap your avatar and **Sign out** to remove the saved session.
+The reader works on the Home timeline. It uses a snapshot of up to 32 rendered articles. It can miss quotes, videos, cards and text that X has truncated. It never scrolls or clicks on your behalf. Replies, likes, posting and other account changes stay on X’s page. The reader clears its list when you close it.
 
-The percentage shows Android’s progress loading the page. X may still be preparing the form after the percentage disappears. If the device goes offline, reconnect before continuing. If the logo or form stays stuck, **Reload** opens a fresh copy of the sign-in page and discards unfinished entries.
+Xen hides marked promotions and common sponsorship disclosures locally. The website still loads its own resources. The filter can miss unlabeled promotions or hide posts discussing disclosures, and changes to X’s markup can affect both filtering and reading. The reader also applies the muted words and hidden posts from Xen’s timeline settings.
 
-Xen watches for X’s home page, including when X updates the screen without a full page load. If you’ve finished on X and the page stays open, tap **Check sign-in**. This checks for a completed session on your device and starts account verification if one is available. It never submits or repeats a form entry.
+If sign-in loads slowly, the percentage shows Android’s page-loading estimate. X may still be preparing the form once it disappears. **Hide keyboard** makes room for X’s controls. **Reload** reopens the public login URL and discards unfinished entries. The ten-minute sign-in deadline ends once you reach Home.
 
-**Checking your account** shows which step Xen is waiting for. A temporary network failure offers **Retry check** so you can continue without typing your password again. Xen keeps this pending session in memory until X confirms your profile. Cancelling, closing the app’s process, an access denial or the ten-minute sign-in deadline discards it. Reloads and retries share that deadline.
+## Other timelines
 
-If the check stops at **Couldn’t finish sign-in**, look for the failed step and any HTTP or X error code. A redirect such as HTTP 302, a refused request such as HTTP 403 and a website error inside an HTTP 200 response have different meanings. A failed public file download says nothing about your account. For a home page or profile failure, check [x.com](https://x.com) for [account verification prompts or limits](https://help.x.com/en/managing-your-account/locked-and-limited-accounts). When reporting a failure, share only the step and codes.
+- **Native sign-in (experimental)** opens the experimental, fully native client. It follows the website-session approach of [MaterialX](https://github.com/Grabstertv/MaterialX). After signing in on x.com this mode asks X to authorize a separate native profile request. X can refuse that request even when website login succeeds. If the profile check reports HTTP 403, choose **Use x.com in Xen**. A temporary network failure offers **Retry check**. Xen never falls back to the developer API.
+- **Explore offline** opens a separate native example timeline with fictional accounts. Posts, photos and reactions there stay on the device. Tap the top-left avatar to exit the preview. Xen never substitutes sample posts for a failed account request.
 
-**Website access is experimental.** This path uses your website session, with no developer ID or X API credit setup. It never falls back to the paid API. The architecture is inspired by [MaterialX](https://github.com/Grabstertv/MaterialX). X’s website operations are undocumented, can change, and may require access that X does not grant to independent clients. A successful login page alone does not guarantee access to posts. Xen does not borrow another app’s credentials or reproduce X’s client-verification mechanism. If a request is denied, Xen reports that failure. See [X’s terms](https://x.com/en/tos) and [MaterialX’s disclaimer](https://github.com/Grabstertv/MaterialX#disclaimer) before using your account.
+The fully native client and offline preview have separate **Following** and **For you** tabs, search, profiles, threads, a photo viewer, bookmarks and a composer. Live actions require confirmation from X. In the preview, **For you** sorts the same posts by likes and reposts. **Timeline settings** controls hidden posts, muted words, reposts and appearance.
 
-**Explore offline** opens a separate example timeline. Posts, photos and reactions there stay on the device. Open the account menu using the top-left avatar to leave the preview. Xen never substitutes example posts for a failed account request.
+<img src="docs/welcome.png" alt="Xen sign-in options" width="220"> <img src="docs/following-light.png" alt="Native timeline in light mode" width="220"> <img src="docs/following-dark.png" alt="Native timeline in dark mode" width="220">
 
 ## Session privacy
 
-- Enter credentials only on X’s page. Xen does not read login fields, inject login scripts, import other apps’ cookies or use a proxy. The session can act on your account. Only sign in on a device you trust.
-- WebView follows the site’s HTTP cache rules so it can reuse files such as scripts on retries. Xen clears cookies and web storage on exit and when recovering an interrupted sign-in. It requests Android screenshot protection while the sign-in page is displayed.
-- The website session and CSRF value go only to HTTPS requests on `x.com`. The app downloads the website’s operation names and field settings from a restricted `abs.twimg.com` script URL without credentials. Native requests do not follow redirects or execute downloaded scripts.
-- The website client honors session renewal and expiry, and waits out the server’s `Retry-After` interval on rate limits. It never automatically repeats a failed write. Android’s cookie interface exposes only the initial values, so Xen relies on X to report initial session expiry. It also checks expiry times provided during cookie renewal locally.
-- [NSH secure storage](https://github.com/SuperNSH/secure-storage) protects the saved account using Android Keystore and an encrypted file in the app’s no-backup directory. Regular app storage holds settings, an interrupted-sign-in marker, an optional public client ID and offline preview content. Live timelines stay in memory.
-- **Sign out** removes the local grant. To end a server-side session, use X’s **Settings and privacy → Security and account access → Apps and sessions**.
-
-## Optional developer sign-in
-
-**Developer sign-in** is an independent [OAuth 2.0 authorization code flow with PKCE](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code). It opens the system browser. [X API usage may consume paid credits](https://docs.x.com/x-api/getting-started/pricing).
-
-1. Register a Native App in the [X developer console](https://console.x.com/). Enable OAuth 2.0 and the permissions needed to read and write posts.
-2. Set the exact callback URL to `dev.kosumi.xen://oauth`. Tap the URL in Xen to copy it.
-3. Enter the **public OAuth 2.0 Client ID** in Xen and choose **Continue to X**. Never enter a client secret, password, token or cookie in this field.
-
-## Read and post
-
-- Swipe between **Following** and **For you**. Website accounts request separate X timelines. OAuth accounts start from the [reverse chronological home timeline](https://docs.x.com/x-api/users/get-timeline). For OAuth and offline preview, **For you** sorts those same posts by likes and reposts.
-- Xen requests feeds without promoted content and locally filters ad markers, paid partnerships, common disclosures like `#ad` and `#sponsored`, and posts quoting or reposting flagged content. Undisclosed promotions can still appear. Discussing a disclosure can trigger a false positive.
-- Use the post menu to hide a post or mute an author. Tap **Undo** to bring a hidden post back. **Timeline settings** controls hidden posts, muted words or @handles, reposts and system, light or dark appearance.
-- The home feeds keep separate reading positions. Pull down or tap the selected tab to refresh. Tap a name for a profile, a post for its thread or a photo for the gallery. **Search** supports Top, Latest and People.
-- Tap **+** to compose a text post, or reply, quote, like, repost, bookmark, follow, copy and share. X must confirm account changes. Photo attachments are available in OAuth mode and offline preview. If sending a post times out, check your X profile before retrying.
-- **Notifications** shows mentions. **Messages** opens X Chat externally for website accounts. OAuth users can optionally grant `dm.read` for a native conversation list. External pages are outside Xen’s filters.
+- Type passwords and verification codes only into X’s page. Xen never reads those fields or imports other browsers’ cookies. Android screenshot protection covers this WebView.
+- For **Sign in with X**, Android WebView manages the website’s cookies, storage and HTTP cache inside Xen. The app stores a marker to reopen Home. It clears unfinished sign-ins on cancellation or recovery. The website may require you to sign in again.
+- Local page helpers hide labeled promotions and read rendered Home articles on request. They do not intercept network traffic. The native reader can load public images from `pbs.twimg.com` and opens validated X post links.
+- **Native sign-in (experimental)** uses a separate experimental session. It clears the temporary WebView, keeps the pending session in memory during account verification and uses [NSH secure storage](https://github.com/SuperNSH/secure-storage) with Android Keystore after successful verification. Requests do not follow redirects. A denial, cancellation or timeout discards the pending grant.
+- The Android build has no developer sign-in, OAuth callback registration or native network permission for `api.x.com`. X’s own website makes its normal requests. Xen keeps its own app identity and honors X’s access checks.
 
 ## Build and install
 
@@ -61,12 +45,6 @@ cargo test --locked
 "$ANDROID_HOME/platform-tools/adb" install -r dist/Xen.apk
 ```
 
-You can preconfigure the optional developer sign-in by supplying a public ID at build time.
-
-```sh
-X_CLIENT_ID=your-public-client-id ./scripts/package-android.sh --out dist
-```
-
 The script builds an ARM64-only APK and signs it with the local Android debug key by default. It passes output and signing options through to `nsh package`.
 
 On NixOS, if the NDK is shared with a separate Android SDK, pass both paths to the shell. For example, with the shared Herdr NDK in the same workspace, run this from the Xen project root.
@@ -79,11 +57,9 @@ nix develop -c ./scripts/package-android.sh --out dist
 
 ## Development
 
-The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the screens and [src/store.rs](src/store.rs) owns navigation, requests and preferences. [src/site](src/site) handles the Android sign-in surface, website operations and timeline decoding. [src/decode.rs](src/decode.rs) resolves X API expansions. [src/auth.rs](src/auth.rs) manages the account vault and optional OAuth flow.
+The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the native screens. [src/store/web.rs](src/store/web.rs) owns website lifecycles and navigation. [src/site](src/site) contains Android bindings, the native reader, local ad filtering and the optional native website transport.
 
-Run `nsh test` or `cargo test --locked` for [website session tests](src/site/tests.rs) and [Android behavior tests](tests/android.rs). They use NSH’s headless engine, in-memory storage and synthetic responses. No account is required.
-
-The Android 16 emulator checks covered X’s public sign-in form, keyboard visibility, connection loss, cancellation, an interrupted sign-in and the native offline timeline. Disconnected tests used a local page to check both orders of events when X changes pages and the session arrives. A fictional account exercised Android cookie cleanup, Keystore persistence, session renewal, ad filtering and sign-out. The headless tests cover slow downloads, retrying a profile check, cancellation, expiry and access denials. Live signed-in timelines and account changes remain unverified.
+Run `cargo test --locked` and `nsh check` in the Nix shell. The host tests use NSH’s headless engine, in-memory storage and synthetic responses, including legacy OAuth fixtures. They cover session resumption, interrupted sign-in, expiry, local sign-out, filtering, denied profile requests and offline behavior. Open [tests/filter.html](tests/filter.html) in a browser to check promoted posts, ordinary posts with tracking elements and recycled rows. A live X account is only needed to check the actual signed-in service.
 
 ## Sample photos
 

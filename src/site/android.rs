@@ -1,5 +1,5 @@
-//! Only Xen's own sign-in surface uses WebView. Never read form contents or
-//! execute scripts in the page. No browser profiles or other apps are involved.
+//! Android's app-private WebView. No form contents, external browser profiles
+//! or other applications are involved.
 use nsh::{
     jni::{
         self, JNIEnv,
@@ -10,7 +10,7 @@ use nsh::{
 use nsh_core::prelude::{blocking, run_on_main_thread};
 use zeroize::Zeroizing;
 
-use super::login::{self, Page, PageStatus};
+use super::login::{self, PageStatus};
 use crate::http::{Error, Result};
 
 async fn on_ui<T: Send + 'static>(
@@ -61,14 +61,19 @@ pub(crate) async fn page_status(node: nsh_core::NodeId) -> Option<PageStatus> {
         let url = env
             .call_method(&page, "getUrl", "()Ljava/lang/String;", &[])?
             .l()?;
-        let home = if url.is_null() {
-            false
+        let can_go_back = env.call_method(&page, "canGoBack", "()Z", &[])?.z()?;
+        let page = if url.is_null() {
+            None
         } else {
             let url = JString::from(url);
             let location = env.get_string(&url)?;
-            login::page(&location.to_string_lossy()) == Some(Page::Home)
+            login::page(&location.to_string_lossy())
         };
-        Ok(Some(PageStatus { progress, home }))
+        Ok(Some(PageStatus {
+            progress,
+            page,
+            can_go_back,
+        }))
     })
     .await
     .ok()
@@ -96,6 +101,21 @@ pub(super) async fn secure(enabled: bool) -> Result<()> {
         Ok(())
     })
     .await
+}
+
+/// Android may perform disk I/O while persisting first-party cookies.
+pub(super) async fn flush() -> Result<()> {
+    blocking(|| {
+        with_env(|env| {
+            let jar = manager(env)?;
+            env.call_method(&jar, "flush", "()V", &[])?;
+            Ok(())
+        })
+    })
+    .await
+    .ok()
+    .and_then(std::result::Result::ok)
+    .ok_or_else(|| Error::from("Android couldn’t finish saving changes to the website session."))
 }
 
 pub(super) async fn clear() -> Result<()> {
@@ -129,17 +149,7 @@ pub(super) async fn clear() -> Result<()> {
         {
             // Persist the empty cookie jar before the recovery marker is
             // removed. CookieManager.flush() may block on disk I/O.
-            return blocking(|| {
-                with_env(|env| {
-                    let jar = manager(env)?;
-                    env.call_method(&jar, "flush", "()V", &[])?;
-                    Ok(())
-                })
-            })
-            .await
-            .ok()
-            .and_then(std::result::Result::ok)
-            .ok_or_else(|| Error::from("Android couldn’t finish clearing sign-in data."));
+            return flush().await;
         }
         nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
     }

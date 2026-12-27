@@ -3,6 +3,7 @@ mod icons;
 mod media;
 mod panels;
 mod posts;
+mod reader;
 mod timeline;
 
 use nsh_core::prelude::*;
@@ -134,7 +135,7 @@ fn welcome(s: Store) -> View {
                             .pb(px(28.))
                             .gap(px(14.))
                             .child(
-                                button("Sign in with X", move || s.web_login())
+                                button("Sign in with X", move || s.open_site())
                                     .items_center()
                                     .justify_center()
                                     .h(px(50.))
@@ -142,6 +143,11 @@ fn welcome(s: Store) -> View {
                                     .rounded_full()
                                     .child(bold("Sign in with X", 17.).text_color(BG)),
                             )
+                            .child(center().child(label(
+                                "x.com in Xen · Local ad filtering",
+                                14.,
+                                MUTED,
+                            )))
                             .child(
                                 button("Explore offline", move || s.preview())
                                     .items_center()
@@ -156,8 +162,19 @@ fn welcome(s: Store) -> View {
                                 center()
                                     .gap(px(8.))
                                     .mt(px(14.))
-                                    .child(label("Xen · Independent X client", 14., MUTED))
                                     .child(
+                                        button("Native sign-in (experimental)", move || {
+                                            s.native_login()
+                                        })
+                                        .min_h(px(44.))
+                                        .justify_center()
+                                        .child(
+                                            bold("Native sign-in (experimental)", 15.)
+                                                .text_color(BLUE),
+                                        ),
+                                    )
+                                    .child(label("Xen · Independent X client", 14., MUTED))
+                                    .child(crate::auth::DEVELOPER_SIGN_IN.then(|| {
                                         button("Developer sign-in", move || {
                                             s.login(s.client_id(), false)
                                         })
@@ -166,8 +183,8 @@ fn welcome(s: Store) -> View {
                                         .child(
                                             label("Developer sign-in", 14., BLUE)
                                                 .font_weight(FontWeight::MEDIUM),
-                                        ),
-                                    ),
+                                        )
+                                    })),
                             ),
                     )
             },
@@ -179,15 +196,18 @@ pub fn root() -> View {
     view()
         .flex_1()
         .bg(BG)
-        .child(
-            view().flex_1().p_safe_area().child(
-                when(
-                    move || s.mode.get() == Mode::Browsing,
-                    move || timeline::screen(s),
+        .child(when(
+            move || s.panel.get() != Some(Panel::WebLogin),
+            move || {
+                view().flex_1().p_safe_area().child(
+                    when(
+                        move || s.mode.get() == Mode::Browsing,
+                        move || timeline::screen(s),
+                    )
+                    .otherwise(move || welcome(s)),
                 )
-                .otherwise(move || welcome(s)),
-            ),
-        )
+            },
+        ))
         .child(dynamic(move || {
             s.panel.get().map(|panel| panels::show(s, panel))
         }))

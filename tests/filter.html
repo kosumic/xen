@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Xen timeline filter</title>
+<p id="result">Checking…</p>
+<main>
+  <article data-testid="tweet" id="organic">
+    <span data-testid="placementTracking"></span>
+    <div data-testid="User-Name"><span>Ad</span></div>
+    <div data-testid="tweetText"><span>Ad</span></div>
+  </article>
+  <article data-testid="tweet" id="labeled">
+    <span>Ad</span>
+    <div data-testid="tweetText">Sponsored article</div>
+  </article>
+  <div data-testid="placementTracking">
+    <article data-testid="tweet" id="placement">Promoted placement</article>
+  </div>
+  <article data-testid="tweet" id="disclosed">
+    <div data-testid="tweetText">A disclosed ad ＃ａｄ</div>
+  </article>
+</main>
+<script src="../src/site/filter.js"></script>
+<script>
+  const main = document.querySelector("main");
+  const result = document.querySelector("#result");
+  function expect(...ids) {
+    const visible = Array.from(main.querySelectorAll("article"))
+      .filter(row => row.getClientRects().length).map(row => row.id);
+    if (visible.join(",") !== ids.join(",")) {
+      result.textContent = "FAIL. Visible posts were " + visible.join(", ");
+      throw new Error(result.textContent);
+    }
+  }
+  filterTimeline();
+  expect("organic");
+  document.querySelector("#labeled").innerHTML = '<div data-testid="tweetText">A new adventure</div>';
+  main.insertAdjacentHTML("beforeend", '<article data-testid="tweet" id="late"><span>Promoted</span></article>');
+  queueMicrotask(() => {
+    expect("organic", "labeled");
+    result.textContent = "PASS";
+  });
+</script>

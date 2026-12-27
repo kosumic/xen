@@ -59,7 +59,7 @@ fn account(s: Store) -> View {
             .child(if live {
                 option("Sign out", Icon::X, move || s.logout(false))
             } else {
-                option("Sign in with X", Icon::X, move || s.web_login())
+                option("Sign in with X", Icon::X, move || s.open_site())
             })
             .child(
                 (!live)
@@ -144,8 +144,13 @@ fn settings(s: Store) -> View {
         .child(rule().my(px(10.)))
         .child(theme)
         .child(label(hint, 14., MUTED).line_height(px(20.)).p_5())
-        .child((!s.live()).then(|| option("Sign in with X", Icon::X, move || s.web_login())))
+        .child((!s.live()).then(|| option("Sign in with X", Icon::X, move || s.open_site())))
         .child((!s.live()).then(|| {
+            option("Native sign-in (experimental)", Icon::Home, move || {
+                s.native_login()
+            })
+        }))
+        .child((!s.live() && crate::auth::DEVELOPER_SIGN_IN).then(|| {
             option("Developer sign-in", Icon::Sliders, move || {
                 s.login(s.client_id(), false)
             })
@@ -253,8 +258,8 @@ fn watch_sign_in(s: Store, browser: ElementRef) -> Signal<Option<i32>> {
             progress.set((1..100).contains(&percent).then_some(percent));
             // The current page can already be home while its images load.
             // Progress alone says nothing about authentication.
-            if status.home {
-                s.web_continue(true);
+            if let Some(page) = status.page {
+                s.web_page(page, status.can_go_back, false);
             }
         }
     });
@@ -279,8 +284,10 @@ fn web_progress(progress: Signal<Option<i32>>) -> View {
 fn web_failure(s: Store, message: String, retry_check: bool) -> View {
     let retry = if retry_check {
         primary("Retry check", move || s.retry_check())
+    } else if s.browser.hosted.get() {
+        primary("Try again", move || s.open_site())
     } else {
-        primary("Try again", move || s.web_login())
+        primary("Try again", move || s.native_login())
     };
     view()
         .flex_1()
@@ -304,6 +311,12 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
             .line_height(px(21.))
         }))
         .child(retry.self_start().min_h(px(44.)))
+        .child((!s.browser.hosted.get() && !retry_check).then(|| {
+            button("Use x.com in Xen", move || s.open_site())
+                .min_h(px(44.))
+                .justify_center()
+                .child(bold("Use x.com in Xen", 16.).text_color(BLUE))
+        }))
         .child(
             button("Cancel", move || s.close())
                 .py_3()
@@ -312,6 +325,7 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
 }
 
 fn sign_in_footer(s: Store) -> View {
+    let hosted = s.browser.hosted.get();
     row()
         .border_t(px(0.6))
         .border_color(LINE)
@@ -323,6 +337,8 @@ fn sign_in_footer(s: Store) -> View {
                 move || {
                     if !network().online() {
                         "You’re offline. Reconnect to finish signing in."
+                    } else if hosted {
+                        "Sign in on x.com. Your timeline stays open here in Xen."
                     } else if s.web_incomplete.get() {
                         "Finish signing in on X above. If the form stalls, Reload starts over."
                     } else {
@@ -335,12 +351,12 @@ fn sign_in_footer(s: Store) -> View {
             .line_height(px(17.))
             .flex_1(),
         )
-        .child(
+        .child((!hosted).then(|| {
             button("Check sign-in", move || s.web_continue(false))
                 .justify_center()
                 .min_h(px(44.))
-                .child(bold("Check sign-in", 15.).text_color(BLUE)),
-        )
+                .child(bold("Check sign-in", 15.).text_color(BLUE))
+        }))
 }
 
 fn sign_in_action(s: Store, browser: ElementRef) -> View {
@@ -374,12 +390,67 @@ fn sign_in_action(s: Store, browser: ElementRef) -> View {
     )
 }
 
+fn site_header(s: Store) -> View {
+    rule()
+        .flex_row()
+        .items_center()
+        .h(px(44.))
+        .px_2()
+        .child(
+            button("Go to X home", move || s.browser.home())
+                .w(px(44.))
+                .h_full()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Home, 21.)),
+        )
+        .child(
+            label("Xen · x.com", 15., MUTED)
+                .flex_1()
+                .px_2()
+                .number_of_lines(1),
+        )
+        .child(when(
+            move || s.browser.at_home(),
+            move || {
+                button("Read natively", move || s.read_home())
+                    .h_full()
+                    .px_2()
+                    .justify_center()
+                    .child(
+                        label(
+                            move || {
+                                if s.browser.reading.get().is_some() {
+                                    "Opening…"
+                                } else {
+                                    "Read natively"
+                                }
+                            },
+                            14.,
+                            BLUE,
+                        )
+                        .font_weight(FontWeight::BOLD),
+                    )
+            },
+        ))
+        .child(
+            button("Sign out", move || s.clear_site())
+                .h_full()
+                .px_2()
+                .justify_center()
+                .child(bold("Sign out", 14.).text_color(BLUE)),
+        )
+}
+
 fn web_login(s: Store) -> View {
-    let browser = element_ref();
-    let action = when(
-        move || s.web_state.get() == WebState::Ready,
-        move || sign_in_action(s, browser),
-    );
+    let browser = s.browser.view;
+    let header =
+        when(move || s.browser.browsing.get(), move || site_header(s)).otherwise(move || {
+            heading(s, "Sign in · x.com").child(when(
+                move || s.web_state.get() == WebState::Ready,
+                move || sign_in_action(s, browser),
+            ))
+        });
     let page = dynamic(move || match s.web_state.get() {
         WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
         WebState::Ready => {
@@ -387,22 +458,38 @@ fn web_login(s: Store) -> View {
             let progress = watch_sign_in(s, browser);
             // Honor the site's cache headers so a retry can reuse X's
             // scripts. Sign-in data is cleared separately in site::login.
-            let x = web_view(website::URL.to_owned())
+            let initial = if s.browser.browsing.get_untracked() {
+                website::HOME
+            } else {
+                website::URL
+            };
+            let x = web_view(initial.to_owned())
                 .element_ref(&browser)
+                .accessibility_elements_hidden(move || s.browser.in_reader())
                 .flex_1()
                 .java_script_enabled(true)
                 .allow_navigation(["x.com"])
+                .on_message(move |message: &str| s.read_message(message))
                 .on_navigation_state_change(move |e: &WebNavigation| {
                     let Some(page) = website::page(&e.url) else {
                         s.web_error("Sign-in must stay on https://x.com.");
                         return;
                     };
                     loading.set(e.loading);
-                    if !e.loading && page == website::Page::Home {
-                        s.web_continue(true);
+                    if !e.loading {
+                        s.web_page(page, e.can_go_back, true);
                     }
                 })
                 .on_error(move |message: &str| {
+                    if s.browser.browsing.get() {
+                        loading.set(false);
+                        if message.contains("not granted") {
+                            s.notify("This link leaves x.com and can’t open here.");
+                        } else {
+                            s.browser.problem.set(Some("Couldn’t load this page. Check your connection."));
+                        }
+                        return;
+                    }
                     s.web_error(if message.contains("not granted") {
                         "Only x.com is allowed here. Sign in with your X username instead of an external provider."
                     } else if !network().online() {
@@ -413,11 +500,24 @@ fn web_login(s: Store) -> View {
                 });
             view()
                 .flex_1()
-                .child(when(move || loading.get(), move || web_progress(progress)))
+                .child(when(
+                    move || loading.get() && !s.browser.browsing.get(),
+                    move || web_progress(progress),
+                ))
+                .child(dynamic(move || {
+                    s.browser.problem.get().map(|message| {
+                        row()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .child(label(message, 14., MUTED).flex_1())
+                            .child(primary("Home", move || s.browser.home()))
+                    })
+                }))
                 .child(x)
                 // Give X's own submit button the full area above the keyboard.
                 .child(when(
-                    || keyboard_height().0 <= 0.,
+                    move || !s.browser.browsing.get() && keyboard_height().0 <= 0.,
                     move || sign_in_footer(s),
                 ))
         }
@@ -442,8 +542,25 @@ fn web_login(s: Store) -> View {
     });
     view()
         .flex_1()
-        .child(heading(s, "Sign in · x.com").child(action))
-        .child(page)
+        .child(
+            view()
+                .flex_1()
+                .accessibility_elements_hidden(move || s.browser.in_reader())
+                .opacity(move || if s.browser.in_reader() { 0.0_f32 } else { 1.0 })
+                .pointer_events(move || {
+                    if s.browser.in_reader() {
+                        PointerEvents::None
+                    } else {
+                        PointerEvents::Auto
+                    }
+                })
+                .child(header)
+                .child(page),
+        )
+        .child(when(
+            move || s.browser.in_reader(),
+            move || reader::screen(s),
+        ))
 }
 
 fn compose(s: Store) -> View {
@@ -706,7 +823,7 @@ pub fn show(s: Store, panel: Panel) -> View {
     }
     let page = match panel {
         Panel::Settings => settings(s),
-        Panel::Login => login(s),
+        Panel::Login if crate::auth::DEVELOPER_SIGN_IN => login(s),
         Panel::WebLogin => web_login(s),
         Panel::Compose => compose(s),
         _ => unreachable!(),

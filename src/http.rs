@@ -73,6 +73,9 @@ pub async fn fetch_response(mut request: HttpRequest, limit: Duration) -> Result
 }
 
 pub async fn send(request: HttpRequest) -> Result<Value> {
+    if !crate::auth::DEVELOPER_SIGN_IN {
+        return Err(Error::Cancelled);
+    }
     let response = fetch_response(request, REQUEST_TIMEOUT).await?;
     let value = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
     if response.ok()

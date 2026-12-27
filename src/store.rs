@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::Client,
-    auth::{Auth, BUILT_IN_CLIENT},
+    auth::{Auth, BUILT_IN_CLIENT, DEVELOPER_SIGN_IN},
     http::Error,
     model::*,
     sample,
@@ -20,7 +20,7 @@ mod actions;
 mod compose;
 mod web;
 pub use compose::Draft;
-pub use web::WebState;
+pub use web::{Browser, WebState};
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
@@ -103,6 +103,7 @@ pub struct Store {
     pub web_state: Signal<WebState>,
     pub web_reading: Stored<bool>,
     pub web_incomplete: Signal<bool>,
+    pub browser: Browser,
     verifying: Stored<Option<Rc<crate::site::Session>>>,
     pub route: Signal<Route>,
     pub profile_tab: Signal<ProfileTab>,
@@ -139,6 +140,7 @@ impl Store {
             web_state: signal(WebState::Opening),
             web_reading: stored(false),
             web_incomplete: signal(false),
+            browser: Browser::new(),
             verifying: stored(None),
             route: signal(Route::default()),
             profile_tab: signal(ProfileTab::default()),
@@ -160,6 +162,9 @@ impl Store {
         on_back_press(move || store.back());
         store.task(async move {
             store.restore().await;
+            if !DEVELOPER_SIGN_IN {
+                return;
+            }
             loop {
                 // Listen to launch URLs as well as callbacks delivered to a running process.
                 let url = next_url_scheme_open().await;
@@ -240,6 +245,11 @@ impl Store {
                 Err(_) => self.notify("Could not restore your saved settings."),
             }
         }
+        if crate::site::login::saved() {
+            self.mode.set(Mode::Welcome);
+            self.open_site();
+            return;
+        }
         match self.auth.restore(&self.client_id()).await {
             Ok(Some(client)) if self.client_id().is_empty() => self.settings(|p| p.client = client),
             Err(e) => self.notify(e.to_string()),
@@ -299,7 +309,7 @@ impl Store {
     }
 
     pub fn login(self, client: String, inbox: bool) {
-        if self.signing.get() || self.website() || self.live() && !inbox {
+        if !DEVELOPER_SIGN_IN || self.signing.get() || self.website() || self.live() && !inbox {
             return;
         }
         self.panel.set(Some(Panel::Login));
@@ -750,6 +760,9 @@ impl Store {
     }
 
     pub fn back(self) -> bool {
+        if self.panel.get() == Some(Panel::WebLogin) && self.browser.browsing.get() {
+            return self.browser.back();
+        }
         if self.panel.get() == Some(Panel::Compose) {
             self.cancel_compose();
             return true;

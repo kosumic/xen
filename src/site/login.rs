@@ -1,5 +1,5 @@
-//! Xen's WebView only lives while the sign-in page is open. The only ordinary
-//! storage entry here is a marker to recover from a killed sign-in process.
+//! A first-party website session stays in Android WebView. Ordinary app
+//! storage records only whether to resume x.com or clear an unfinished login.
 use nsh_core::storage::Storage;
 use tokio::sync::Mutex;
 use url::Url;
@@ -8,7 +8,9 @@ use super::Session;
 use crate::http::{Error, Result};
 
 const DIRTY: &str = "web-sign-in-open";
+const RESUME: &str = "resume-home";
 pub const URL: &str = "https://x.com/i/flow/login";
+pub const HOME: &str = "https://x.com/home";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
 
 #[cfg(target_os = "android")]
@@ -16,7 +18,8 @@ pub(crate) use super::android::page_status;
 
 pub(crate) struct PageStatus {
     pub progress: i32,
-    pub home: bool,
+    pub page: Option<Page>,
+    pub can_go_back: bool,
 }
 
 #[cfg(all(not(target_os = "android"), not(test)))]
@@ -30,6 +33,7 @@ pub(crate) use super::tests::page_status;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Page {
     Home,
+    Login,
     Other,
 }
 
@@ -44,25 +48,52 @@ pub(crate) fn page(url: &str) -> Option<Page> {
     })?;
     Some(match url.path() {
         "/home" | "/home/" => Page::Home,
+        "/login" | "/i/flow/login" | "/i/flow/login/" => Page::Login,
         _ => Page::Other,
     })
 }
 
+pub fn saved() -> bool {
+    Storage::get_item(DIRTY).as_deref() == Some(RESUME)
+}
+
+fn mark(value: &str) -> Result<()> {
+    Storage::set_item(DIRTY, value).map_err(|_| Error::from("Free up some storage to sign in."))
+}
+
+pub fn remember() -> Result<()> {
+    mark(RESUME)
+}
+
+pub fn forget() -> Result<()> {
+    mark("1")
+}
+
 pub async fn recover() -> Result<()> {
-    if Storage::get_item(DIRTY).is_some() {
+    if Storage::get_item(DIRTY).is_some() && !saved() {
         close().await?;
     }
     Ok(())
 }
 
-pub async fn open() -> Result<()> {
+pub async fn open(resume: bool) -> Result<()> {
     let _guard = TRANSITION.lock().await;
-    Storage::set_item(DIRTY, "1").map_err(|_| Error::from("Free up some storage to sign in."))?;
+    if !resume {
+        forget()?;
+    }
     #[cfg(target_os = "android")]
     {
         super::android::secure(true).await?;
-        super::android::clear().await?;
+        if !resume {
+            super::android::clear().await?;
+        }
     }
+    Ok(())
+}
+
+pub async fn persist() -> Result<()> {
+    #[cfg(target_os = "android")]
+    super::android::flush().await?;
     Ok(())
 }
 

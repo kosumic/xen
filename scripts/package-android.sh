@@ -12,11 +12,8 @@ for arg in "$@"; do
   esac
 done
 
-# Cargo tracks option_env! so changing the public ID rebuilds the Rust crate.
-if [[ -n ${X_CLIENT_ID:-} && ! $X_CLIENT_ID =~ ^[A-Za-z0-9._~=-]+$ ]]; then
-  echo "X_CLIENT_ID must contain only a public Native App client ID." >&2
-  exit 2
-fi
+# Android uses the first-party sign-in page. Ignore legacy developer setup.
+unset X_CLIENT_ID
 # NSH copies the runtime's permissions along with its dex. A Nix runtime
 # leaves this generated copy read-only, which breaks the next package build.
 dex=.nsh/rust-describe/android-rust-release/classes.dex

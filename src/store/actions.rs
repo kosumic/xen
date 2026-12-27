@@ -94,7 +94,7 @@ impl Store {
     }
 
     pub fn share(self, post: &Post) {
-        let live = self.live();
+        let live = self.live() || self.browser.in_reader();
         let content = if live {
             post.url()
         } else if !post.text.is_empty() {

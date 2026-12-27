@@ -331,7 +331,7 @@ fn connect_inbox(s: Store) -> View {
                 if live {
                     s.login(s.client_id(), true);
                 } else {
-                    s.web_login();
+                    s.open_site();
                 }
             })
             .min_h(px(44.)),

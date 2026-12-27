@@ -29,18 +29,24 @@ fn tile(s: Store, post: Rc<Post>, index: usize) -> View {
         "Open photo".to_owned()
     };
     let open = post.clone();
-    let mut tile = button(title, move || s.view_media(open.clone(), index))
-        .role(AccessibilityRole::ImageButton)
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .child(
-            image(source(&item.url))
-                .fade_duration(110.)
-                .w_full()
-                .h_full()
-                .object_fit(ResizeMode::Cover),
-        );
+    let mut tile = button(title, move || {
+        if s.browser.in_reader() {
+            s.browser.open_post(&open);
+        } else {
+            s.view_media(open.clone(), index);
+        }
+    })
+    .role(AccessibilityRole::ImageButton)
+    .flex_1()
+    .items_center()
+    .justify_center()
+    .child(
+        image(source(&item.url))
+            .fade_duration(110.)
+            .w_full()
+            .h_full()
+            .object_fit(ResizeMode::Cover),
+    );
     if item.video.is_some() {
         let seconds = (item.duration_ms + 500) / 1000;
         let duration = if item.looping {

@@ -7,11 +7,11 @@ use std::{
 
 use nsh_core::platform::{HttpBody, HttpCache, Idiom, Os};
 use nsh_engine::{Clock, EngineConfig, Environment, Points, Root, Size};
-use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute};
+use nsh_testing::{DialogAnswer, Headless, MemoryStorage, StubNetwork, StubResponse, StubRoute};
 use serde_json::{Value, json};
 
-use super::{Session, decode, login};
-use crate::model::Feed;
+use super::{Session, decode, login, reader};
+use crate::model::{Feed, Filters};
 
 type TestPage = Arc<Mutex<(&'static str, bool)>>;
 thread_local! {
@@ -25,11 +25,13 @@ fn set_page(url: &'static str, signed_in: bool) {
 
 pub(crate) async fn page_status(_: nsh_core::NodeId) -> Option<login::PageStatus> {
     let url = WEB_PAGE.with_borrow(|page| page.lock().unwrap().0);
-    let home = login::page(url) == Some(login::Page::Home);
+    let page = login::page(url);
+    let home = page == Some(login::Page::Home);
     Some(login::PageStatus {
         // Assets may still be loading when the website completes sign-in.
         progress: if home { 72 } else { 100 },
-        home,
+        page,
+        can_go_back: !home,
     })
 }
 
@@ -116,12 +118,15 @@ fn start(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     Ok((app, network, storage))
 }
 
-fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
-    let page = Arc::new(Mutex::new((login::URL, false)));
+fn launch(
+    storage: Arc<MemoryStorage>,
+    routes: Vec<(String, StubRoute)>,
+    location: &'static str,
+) -> Result<App, String> {
+    let page = Arc::new(Mutex::new((location, false)));
     WEB_PAGE.set(page.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let network = Arc::new(StubNetwork::new(routes).with_clock(clock.clone()));
-    let storage = MemoryStorage::new([]);
     let root = Root::new::<crate::App>(move || WEB_PAGE.set(page.clone()));
     let mut config = EngineConfig::new(root.url_schemes(["dev.kosumi.xen"]));
     config.environment = Environment {
@@ -133,11 +138,159 @@ fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     config.storage = Some(storage.clone());
     config.network = Some(network.clone());
     config.clock = clock;
-    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    let app = Headless::start(config).map_err(|e| e.to_string())?;
+    Ok((app, network, storage))
+}
+
+fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
+    let (mut app, network, storage) = launch(MemoryStorage::new([]), routes, login::URL)?;
     app.wait_for("Sign in with X")?;
-    app.press("Sign in with X")?;
+    app.press("Native sign-in (experimental)")?;
     app.wait_for("Check sign-in")?;
     Ok((app, network, storage))
+}
+
+#[test]
+fn normal_login_keeps_x_open_without_a_profile_request_or_a_native_grant() -> Result<(), String> {
+    let routes = vec![route(HOME_PAGE, 200, HTML), route(VIEWER, 403, "denied")];
+    let (mut app, network, storage) = launch(MemoryStorage::new([]), routes, login::URL)?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Sign in on x.com. Your timeline stays open here in Xen.")?;
+    assert!(!app.screen().texts().contains(&"Check sign-in"));
+    set_page("https://x.com/account/access?next=/home", true);
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Sign in · x.com")?;
+    set_page(
+        "https://x.com/home?source=private-page#private-content",
+        true,
+    );
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Xen · x.com")?;
+    assert!(!app.screen().texts().contains(&"Sign in · x.com"));
+    app.wait(Duration::from_secs(605))?;
+    app.wait_for("Sign out")?;
+    assert!(network.requests().is_empty());
+    assert!(app.screen().opened_urls().is_empty());
+    let saved = serde_json::to_string(&storage.entries()).unwrap();
+    for private in [
+        "local-only-grant",
+        "fixture-csrf",
+        "private-page",
+        "private-content",
+    ] {
+        assert!(!saved.contains(private));
+    }
+    drop(app);
+
+    // WebView owns the session. Reopening the app never needs to import it.
+    let (mut app, network, storage) = launch(storage, vec![], login::HOME)?;
+    app.wait_for("Xen · x.com")?;
+    app.answer_dialogs_myself();
+    app.press("Sign out")?;
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))?;
+    app.wait_for("Xen · x.com")?;
+    app.press("Sign out")?;
+    app.answer_dialog(DialogAnswer::Press("Sign out".into()))?;
+    app.wait_for("Explore offline")?;
+    assert!(!app.screen().texts().contains(&"Xen · x.com"));
+    assert!(network.requests().is_empty());
+    drop(app);
+
+    let (mut app, network, _) = launch(storage, vec![], login::URL)?;
+    app.wait_for("Sign in with X")?;
+    assert!(!app.screen().texts().contains(&"Xen · x.com"));
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_unfinished_or_expired_website_session_does_not_resume() -> Result<(), String> {
+    let (mut app, _, storage) = launch(MemoryStorage::new([]), vec![], login::URL)?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Reload")?;
+    set_page("https://x.com.example.org/home", true);
+    app.wait(Duration::from_secs(3))?;
+    assert!(!app.screen().texts().contains(&"Xen · x.com"));
+    drop(app);
+    let (mut app, network, storage) = launch(storage, vec![], login::URL)?;
+    app.wait_for("Sign in with X")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Reload")?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("Xen · x.com")?;
+    app.wait(Duration::from_secs(592))?;
+    set_page(login::URL, false);
+    app.wait(Duration::from_secs(12))?;
+    app.wait_for("Sign in · x.com")?;
+    app.wait_for("Reload")?;
+    assert!(network.requests().is_empty());
+    drop(app);
+    let (mut app, _, _) = launch(storage, vec![], login::URL)?;
+    app.wait_for("Sign in with X")?;
+    assert!(!app.screen().texts().contains(&"Xen · x.com"));
+    Ok(())
+}
+
+#[test]
+fn signing_out_after_entering_from_preview_never_displays_example_posts() -> Result<(), String> {
+    let (mut app, network, storage) = launch(MemoryStorage::new([]), vec![], login::URL)?;
+    app.wait_for("Explore offline")?;
+    app.press("Explore offline")?;
+    app.wait_for("Following")?;
+    app.press("label:Account menu")?;
+    app.press("Sign in with X")?;
+    app.wait_for("Reload")?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Xen · x.com")?;
+    app.answer_dialogs_myself();
+    app.press("Sign out")?;
+    app.answer_dialog(DialogAnswer::Press("Sign out".into()))?;
+    app.wait_for("Explore offline")?;
+    assert!(!app.screen().texts().contains(&"Following"));
+    assert!(network.requests().is_empty());
+    drop(app);
+    let (mut app, _, _) = launch(storage, vec![], login::URL)?;
+    app.wait_for("Explore offline")
+}
+
+#[test]
+fn reader_keeps_ordinary_posts_in_order_and_never_opens_page_supplied_destinations() {
+    let entry = |path: &str, text: &str| {
+        json!({
+            "path": path, "date": "2026-01-22T15:03:55Z", "name": "Lee", "text": text,
+            "avatar":"https://pbs.twimg.com.evil.test/profile_images/a.jpg",
+            "photos":["https://pbs.twimg.com/media/photo?format=jpg&name=small",
+                      "http://pbs.twimg.com/media/photo", "file:///etc/example",
+                      "https://pbs.twimg.com@elsewhere.test/media/photo"]
+        })
+    };
+    let posts = json!([
+        entry("/lee/status/2", "An adventure"),
+        entry("/lee/status/1", "New drink ＃ａｄ"),
+        entry("/lee/status/2", "Duplicate"),
+        entry("//elsewhere.test/status/22", "Unexpected host"),
+        entry("/name/status/12?next=1", "Unexpected query"),
+        entry("/lee/status/41", "Muted phrase"),
+        entry("/drew/status/40", "Another adventure")
+    ]);
+    let filters = Filters {
+        words: "muted phrase".into(),
+        ..Default::default()
+    };
+    let message = format!("735:{posts}");
+    assert!(reader::response(&message, 736, &filters).is_none());
+    assert!(reader::response("735:invalid", 735, &filters).is_none());
+    let rows = reader::response(&message, 735, &filters).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].post.url(), "https://x.com/lee/status/2");
+    assert_eq!(rows[0].post.text, "An adventure");
+    assert!(rows[0].post.author.profile_image_url.is_empty());
+    assert_eq!(rows[0].post.media.len(), 1);
+    assert_eq!(rows[1].post.url(), "https://x.com/drew/status/40");
 }
 
 const HOME: &str = "POST https://x.com/i/api/graphql/sample_HomeLatestTimeline/HomeLatestTimeline";
@@ -617,7 +770,7 @@ fn native_posts_keep_repost_context_long_text_media_and_engagement() {
 
 #[test]
 fn only_a_complete_unambiguous_x_session_can_start_verification() {
-    assert!(login::page(login::URL) == Some(login::Page::Other));
+    assert!(login::page(login::URL) == Some(login::Page::Login));
     for url in [
         "https://x.com.evil.test/home",
         "http://x.com/home",

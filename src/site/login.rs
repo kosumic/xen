@@ -12,12 +12,16 @@ pub const LOGIN: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 
 #[cfg(target_os = "android")]
-pub(super) use super::android::page_status;
+pub(super) use super::android::{page_status, secure};
 #[cfg(all(not(target_os = "android"), test))]
-pub(super) use super::tests::page_status;
+pub(super) use super::tests::{page_status, secure};
 #[cfg(all(not(target_os = "android"), not(test)))]
 pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
     None
+}
+#[cfg(all(not(target_os = "android"), not(test)))]
+pub(super) async fn secure(_: bool) -> Result<()> {
+    Ok(())
 }
 
 pub(super) struct PageStatus {
@@ -30,7 +34,14 @@ pub(super) struct PageStatus {
 pub(super) enum Page {
     Home,
     Login,
+    Sensitive,
     Other,
+}
+
+impl Page {
+    pub fn protected(self) -> bool {
+        matches!(self, Self::Login | Self::Sensitive)
+    }
 }
 
 pub(super) fn page(url: &str) -> Option<Page> {
@@ -44,7 +55,17 @@ pub(super) fn page(url: &str) -> Option<Page> {
     Some(match url.path().trim_end_matches('/') {
         "/home" => Page::Home,
         "/login" | "/i/flow/login" => Page::Login,
-        _ => Page::Other,
+        path => {
+            // Verification and settings can open while signed in. Protect
+            // those paths without clearing the start-page preference.
+            let path = path.trim_start_matches('/').to_ascii_lowercase();
+            let mut parts = path.split('/');
+            match (parts.next()?, parts.next()) {
+                ("login" | "logout" | "signup" | "account" | "settings" | "oauth", _)
+                | ("i", Some("flow" | "oauth2" | "authorize")) => Page::Sensitive,
+                _ => Page::Other,
+            }
+        }
     })
 }
 
@@ -62,8 +83,8 @@ pub(super) fn saved() -> bool {
 }
 
 pub(super) async fn open() -> Result<&'static str> {
-    #[cfg(target_os = "android")]
-    super::android::secure().await?;
+    // A saved session can redirect to sign-in before Home appears.
+    secure(true).await?;
     if saved() {
         return Ok(HOME);
     }

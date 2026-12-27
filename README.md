@@ -17,7 +17,11 @@ This changes what appears on screen. X can still load its resources and count im
 
 ## Session privacy
 
-Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and leaves credentials, cookies and posts in the WebView. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service. Android screenshot protection covers the WebView.
+Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and leaves credentials, cookies and posts in the WebView. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
+
+You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup and on recognized sign-in, verification and account settings pages.
+
+Xen uses the page address to decide when to protect the screen. It checks for in-page navigation once a second while active. A prompt can appear in a capture before the next check or if the address stays the same.
 
 ## Build and install
 

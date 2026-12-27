@@ -10,13 +10,27 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-type Location = Arc<Mutex<&'static str>>;
+#[derive(Default)]
+struct WebView {
+    url: &'static str,
+    protected: bool,
+}
+
 thread_local! {
-    static CURRENT: RefCell<Location> = RefCell::default();
+    static CURRENT: RefCell<Arc<Mutex<WebView>>> = RefCell::default();
+}
+
+pub(super) async fn secure(enabled: bool) -> login::Result<()> {
+    CURRENT.with_borrow(|view| view.lock().unwrap().protected = enabled);
+    Ok(())
+}
+
+fn protected() -> bool {
+    CURRENT.with_borrow(|view| view.lock().unwrap().protected)
 }
 
 pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
-    let url = CURRENT.with_borrow(|location| *location.lock().unwrap());
+    let url = CURRENT.with_borrow(|view| view.lock().unwrap().url);
     Some(PageStatus {
         progress: 100,
         page: Some(login::page(url)?),
@@ -25,17 +39,20 @@ pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
 }
 
 fn navigate(app: &mut Headless, url: &'static str) -> Result<(), String> {
-    CURRENT.with_borrow(|location| *location.lock().unwrap() = url);
+    CURRENT.with_borrow(|view| view.lock().unwrap().url = url);
     app.wait(Duration::from_millis(1100))
 }
 
 fn start(storage: Arc<MemoryStorage>) -> Result<(Headless, Arc<StubNetwork>), String> {
-    let location = Arc::new(Mutex::new(login::LOGIN));
-    CURRENT.set(location.clone());
+    let view = Arc::new(Mutex::new(WebView {
+        url: login::LOGIN,
+        protected: false,
+    }));
+    CURRENT.set(view.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let network =
         Arc::new(StubNetwork::new::<nsh_testing::StubRoute>([]).with_clock(clock.clone()));
-    let root = Root::new::<crate::App>(move || CURRENT.set(location.clone()));
+    let root = Root::new::<crate::App>(move || CURRENT.set(view.clone()));
     let mut config = EngineConfig::new(root);
     config.environment = Environment {
         os: Os::Android,
@@ -49,6 +66,74 @@ fn start(storage: Arc<MemoryStorage>) -> Result<(Headless, Arc<StubNetwork>), St
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:x.com")?;
     Ok((app, network))
+}
+
+#[test]
+fn screenshots_follow_the_visible_page_even_without_a_document_reload() -> Result<(), String> {
+    let (mut app, _) = start(MemoryStorage::new([]))?;
+    assert!(protected());
+    for (url, expected) in [
+        (login::HOME, false),
+        ("https://x.com/lee/status/42", false),
+        ("https://x.com/account/access?next=/home", true),
+        ("https://x.com/search?q=login", false),
+        ("https://x.com/i/flow/two_factor_authentication", true),
+        ("https://x.com/settings/password", true),
+        ("https://x.com/accounting/status/12", false),
+        ("https://x.com/lee/status/42/photo/1", false),
+        ("https://x.com/i/oauth2/authorize", true),
+        (login::HOME, false),
+        (login::LOGIN, true),
+    ] {
+        navigate(&mut app, url)?;
+        assert_eq!(protected(), expected, "{url}");
+    }
+    Ok(())
+}
+
+#[test]
+fn sign_in_stays_protected_until_the_destination_finishes_loading() -> Result<(), String> {
+    let (mut app, _) = start(MemoryStorage::new([]))?;
+    let id = app.screen().id("id:x.com")?;
+    for (url, loading, expected) in [
+        (login::HOME, true, true),
+        (login::HOME, false, false),
+        ("https://x.com/account/access", true, true),
+        (login::HOME, true, true),
+        (login::HOME, false, false),
+    ] {
+        app.engine().control().dispatch_event(
+            id,
+            nsh_core::EventKind::NavigationStateChange,
+            nsh_core::EventPayload::Map(vec![
+                ("url", nsh_core::PayloadValue::Str(url.into())),
+                ("loading", nsh_core::PayloadValue::Bool(loading)),
+            ]),
+        );
+        app.wait(Duration::from_millis(50))?;
+        assert_eq!(protected(), expected, "{url}, loading={loading}");
+    }
+    Ok(())
+}
+
+#[test]
+fn connection_errors_can_be_shared_and_retry_protects_the_new_form() -> Result<(), String> {
+    let (mut app, _) = start(MemoryStorage::new([]))?;
+    let id = app.screen().id("id:x.com")?;
+    app.engine().control().dispatch_event(
+        id,
+        nsh_core::EventKind::Error,
+        nsh_core::EventPayload::Error {
+            message: "Connection failed".into(),
+        },
+    );
+    app.wait_for("Try again")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(!protected());
+    app.press("Try again")?;
+    app.wait_for("id:x.com")?;
+    assert!(protected());
+    Ok(())
 }
 
 #[test]
@@ -101,7 +186,9 @@ fn saved_website_and_reader_sessions_remain_signed_in_on_upgrade() -> Result<(),
         assert!(network.requests().is_empty());
         drop(app);
         let (mut app, _) = start(storage)?;
+        assert!(protected());
         navigate(&mut app, login::HOME)?;
+        assert!(!protected());
         assert_eq!(app.screen().count("id:x.com")?, 1);
     }
     Ok(())

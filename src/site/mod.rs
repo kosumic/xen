@@ -33,6 +33,7 @@ struct Browser {
     view: ElementRef,
     screen: Signal<Screen>,
     page: Stored<Option<Page>>,
+    protected: Stored<bool>,
     back_available: Stored<bool>,
     notice: Signal<Option<&'static str>>,
 }
@@ -40,6 +41,7 @@ struct Browser {
 impl Browser {
     fn open(self) {
         self.page.replace(None);
+        self.protected.replace(true);
         self.back_available.replace(false);
         self.notice.set(None);
         self.screen.set(Screen::Preparing);
@@ -73,7 +75,7 @@ impl Browser {
             return true;
         }
         // Do not take the user back through a sign-in form from Home.
-        if self.page.get() != Some(Page::Other) {
+        if !matches!(self.page.get(), Some(Page::Other | Page::Sensitive)) {
             return false;
         }
         if self.back_available.get() {
@@ -92,8 +94,32 @@ impl Browser {
             .load(WebLoad::new(url, vec![]).expect("static X URL"));
     }
 
-    fn navigated(self, page: Page, can_go_back: bool) {
+    fn protect_screen(self, enabled: bool) {
+        if self.protected.replace(enabled) == enabled {
+            return;
+        }
+        self.owner.run(|| {
+            spawn(async move {
+                // A redirect may already have changed the destination.
+                if self.protected.get() == enabled
+                    && let Err(message) = login::secure(enabled).await
+                {
+                    self.screen.set(Screen::Failed(message));
+                }
+            })
+        });
+    }
+
+    fn navigated(self, page: Page, can_go_back: bool, loading: bool) {
         if !matches!(self.screen.get(), Screen::Website(_)) {
+            return;
+        }
+        // A form can still be visible while its destination loads. Protect
+        // sensitive pages immediately and release only on a completed page.
+        if page.protected() || !loading {
+            self.protect_screen(page.protected());
+        }
+        if loading {
             return;
         }
         self.back_available.replace(can_go_back);
@@ -149,7 +175,7 @@ impl Browser {
                         loading.set(false);
                     }
                     if let Some(page) = status.page {
-                        self.navigated(page, status.can_go_back);
+                        self.navigated(page, status.can_go_back, status.progress < 100);
                     }
                 }
             }
@@ -172,8 +198,8 @@ impl Browser {
                 };
                 if !event.loading {
                     loading.set(false);
-                    self.navigated(page, event.can_go_back);
                 }
+                self.navigated(page, event.can_go_back, event.loading);
             })
             .on_error(move |message: &str| {
                 if message.contains("not granted") || message.contains("ERR_ACCESS_DENIED") {
@@ -227,6 +253,12 @@ impl Browser {
     fn failure(self, message: &'static str) -> View {
         view()
             .flex_1()
+            // Wait until the generic error has replaced the WebView.
+            .on_layout(move |_: &_| {
+                if matches!(self.screen.get(), Screen::Failed(_)) {
+                    self.protect_screen(false);
+                }
+            })
             .justify_center()
             .p_6()
             .gap_3()
@@ -270,6 +302,7 @@ pub fn root() -> View {
         view: element_ref(),
         screen: signal(Screen::Preparing),
         page: stored(None),
+        protected: stored(true),
         back_available: stored(false),
         notice: signal(None),
     };

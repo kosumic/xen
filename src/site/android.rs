@@ -77,7 +77,7 @@ pub(crate) async fn page_status(node: nsh_core::NodeId) -> Option<PageStatus> {
     .flatten()
 }
 
-pub(super) async fn secure() -> Result<()> {
+pub(super) async fn secure(enabled: bool) -> Result<()> {
     on_ui(move |env| {
         let activity = presenting_activity(env)?.ok_or(jni::errors::Error::NullPtr("activity"))?;
         let window = env
@@ -88,11 +88,14 @@ pub(super) async fn secure() -> Result<()> {
                 &[],
             )?
             .l()?;
-        // FLAG_SECURE keeps sign-in out of screenshots and the recent-apps preview.
-        env.call_method(window, "addFlags", "(I)V", &[JValue::Int(0x2000)])?;
+        // FLAG_SECURE belongs to the activity and survives WebView navigation.
+        const FLAG_SECURE: i32 = 0x2000;
+        let method = if enabled { "addFlags" } else { "clearFlags" };
+        env.call_method(window, method, "(I)V", &[JValue::Int(FLAG_SECURE)])?;
         Ok(())
     })
     .await
+    .map_err(|_| "Android couldn’t update screenshot protection. Try again.")
 }
 
 /// Android may perform disk I/O while persisting first-party cookies.

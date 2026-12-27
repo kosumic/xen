@@ -39,6 +39,22 @@ fn the_website_uses_the_screen_without_a_native_launcher_or_toolbar() -> Result<
 }
 
 #[test]
+fn bottom_navigation_clears_the_gesture_area_or_keyboard_once() -> Result<(), String> {
+    let (mut app, _) = start()?;
+    app.set_environment("gesture navigation", |env| {
+        env.safe_area.top = Points(24.);
+        env.safe_area.bottom = Points(24.);
+    })?;
+    for keyboard in [0., 320., 0.] {
+        app.set_environment("keyboard", |env| env.keyboard_height = Points(keyboard))?;
+        let bounds = app.screen().layout("id:x.com")?.unwrap().bounds;
+        assert_eq!(bounds.origin.y, Points(24.));
+        assert_eq!(bounds.size.height, Points(890. - 24. - keyboard.max(24.)));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_slow_connection_offers_reload_and_gives_the_form_room_above_the_keyboard() -> Result<(), String>
 {
     let (mut app, network) = start()?;

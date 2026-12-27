@@ -238,22 +238,32 @@ fn login(s: Store) -> View {
         .child(when(move || s.signing.get(), signing).otherwise(move || setup(s)))
 }
 
-fn web_progress(browser: ElementRef) -> View {
-    // Both tasks belong to the loading notice and stop when it disappears.
-    let slow = signal(false);
+fn watch_sign_in(s: Store, browser: ElementRef) -> Signal<Option<i32>> {
+    // This task belongs to the WebView, including the time after the loading
+    // notice disappears. X can change history and publish its session later.
     let progress = signal(None);
-    set_timeout(Duration::from_secs(8), move || slow.set(true));
     spawn(async move {
         loop {
             timer(Duration::from_secs(1)).await;
             let Some(node) = browser.node() else { break };
-            let Some(percent) = website::progress(node).await else {
+            let Some(status) = website::page_status(node).await else {
                 break;
             };
-            // X can still be rendering its form after Android reaches 100%.
+            let percent = status.progress;
             progress.set((1..100).contains(&percent).then_some(percent));
+            // The current page can already be home while its images load.
+            // Progress alone says nothing about authentication.
+            if status.home {
+                s.web_continue(true);
+            }
         }
     });
+    progress
+}
+
+fn web_progress(progress: Signal<Option<i32>>) -> View {
+    let slow = signal(false);
+    set_timeout(Duration::from_secs(8), move || slow.set(true));
     center().min_h(px(34.)).px_3().child(label(
         move || match (slow.get(), progress.get()) {
             (false, None) => "Loading x.com…".to_owned(),
@@ -294,30 +304,80 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
         )
 }
 
+fn sign_in_footer(s: Store) -> View {
+    row()
+        .border_t(px(0.6))
+        .border_color(LINE)
+        .px_4()
+        .py_2()
+        .gap_3()
+        .child(
+            label(
+                move || {
+                    if !network().online() {
+                        "You’re offline. Reconnect to finish signing in."
+                    } else if s.web_incomplete.get() {
+                        "Finish signing in on X above. If the form stalls, Reload starts over."
+                    } else {
+                        "Sign in above. Xen saves your session on this device."
+                    }
+                },
+                13.,
+                MUTED,
+            )
+            .line_height(px(17.))
+            .flex_1(),
+        )
+        .child(
+            button("Check sign-in", move || s.web_continue(false))
+                .justify_center()
+                .min_h(px(44.))
+                .child(bold("Check sign-in", 15.).text_color(BLUE)),
+        )
+}
+
+fn sign_in_action(s: Store, browser: ElementRef) -> View {
+    row().flex_1().justify_end().child(
+        when(
+            || keyboard_height().0 > 0.,
+            || {
+                button("Hide keyboard", dismiss_keyboard)
+                    .min_h(px(44.))
+                    .px_2()
+                    .justify_center()
+                    .child(bold("Hide keyboard", 14.).text_color(BLUE))
+            },
+        )
+        .otherwise(move || {
+            button("Reload sign-in", move || {
+                if s.web_reading.get() {
+                    return;
+                }
+                dismiss_keyboard();
+                s.web_incomplete.set(false);
+                // Always open the public login URL with a new GET. Never
+                // resubmit a form or replay a verification redirect.
+                browser.load(WebLoad::new(website::URL, vec![]).unwrap());
+            })
+            .min_h(px(44.))
+            .px_2()
+            .justify_center()
+            .child(bold("Reload", 15.).text_color(BLUE))
+        }),
+    )
+}
+
 fn web_login(s: Store) -> View {
     let browser = element_ref();
-    let reload = when(
+    let action = when(
         move || s.web_state.get() == WebState::Ready,
-        move || {
-            row().flex_1().justify_end().child(
-                button("Reload sign-in", move || {
-                    dismiss_keyboard();
-                    // Always open the public login URL with a new GET. Never
-                    // resubmit a form or replay a verification redirect.
-                    browser.load(WebLoad::new(website::URL, vec![]).unwrap());
-                })
-                .disabled(move || s.web_busy.get())
-                .min_h(px(44.))
-                .px_2()
-                .justify_center()
-                .child(bold("Reload", 15.).text_color(BLUE)),
-            )
-        },
+        move || sign_in_action(s, browser),
     );
     let page = dynamic(move || match s.web_state.get() {
         WebState::Opening => center().flex_1().child(label("Opening x.com…", 16., MUTED)),
         WebState::Ready => {
             let loading = signal(true);
+            let progress = watch_sign_in(s, browser);
             // Honor the site's cache headers so a retry can reuse X's
             // scripts. Sign-in data is cleared separately in site::login.
             let x = web_view(website::URL.to_owned())
@@ -326,48 +386,33 @@ fn web_login(s: Store) -> View {
                 .java_script_enabled(true)
                 .allow_navigation(["x.com"])
                 .on_navigation_state_change(move |e: &WebNavigation| {
-                    if !website::trusted(&e.url) {
+                    let Some(page) = website::page(&e.url) else {
                         s.web_error("Sign-in must stay on https://x.com.");
                         return;
-                    }
+                    };
                     loading.set(e.loading);
-                    if e.url.split(['?', '#']).next() == Some("https://x.com/home") {
+                    if !e.loading && page == website::Page::Home {
                         s.web_continue(true);
                     }
                 })
                 .on_error(move |message: &str| {
                     s.web_error(if message.contains("not granted") {
                         "Only x.com is allowed here. Sign in with your X username instead of an external provider."
+                    } else if !network().online() {
+                        "You’re offline. Reconnect and try again."
                     } else {
                         "Couldn’t load X sign-in. Check your connection and Android System WebView."
                     });
                 });
             view()
                 .flex_1()
-                .child(when(move || loading.get(), move || web_progress(browser)))
+                .child(when(move || loading.get(), move || web_progress(progress)))
                 .child(x)
-                .child(
-                    row()
-                        .border_t(px(0.6))
-                        .border_color(LINE)
-                        .px_4()
-                        .py_2()
-                        .gap_3()
-                        .child(
-                            label(
-                                "Xen saves your session on this device. X may limit access.",
-                                13.,
-                                MUTED,
-                            )
-                            .line_height(px(17.))
-                            .flex_1(),
-                        )
-                        .child(
-                            primary("Continue", move || s.web_continue(false))
-                                .disabled(move || s.web_busy.get())
-                                .min_h(px(42.)),
-                        ),
-                )
+                // Give X's own submit button the full area above the keyboard.
+                .child(when(
+                    || keyboard_height().0 <= 0.,
+                    move || sign_in_footer(s),
+                ))
         }
         WebState::Verifying(step) => {
             let seconds = signal(0u32);
@@ -390,7 +435,7 @@ fn web_login(s: Store) -> View {
     });
     view()
         .flex_1()
-        .child(heading(s, "Sign in · x.com").child(reload))
+        .child(heading(s, "Sign in · x.com").child(action))
         .child(page)
 }
 

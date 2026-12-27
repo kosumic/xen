@@ -10,6 +10,7 @@ use nsh::{
 use nsh_core::prelude::{blocking, run_on_main_thread};
 use zeroize::Zeroizing;
 
+use super::login::{self, Page, PageStatus};
 use crate::http::{Error, Result};
 
 async fn on_ui<T: Send + 'static>(
@@ -34,11 +35,11 @@ fn manager<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JObject<'a>> {
     .l()
 }
 
-/// Android's estimate for the current document, never a sign-in signal.
-/// NSH wraps the WebView in a single-child native view. If the wrapper is
-/// unavailable, fall back to the regular loading message.
-pub(crate) async fn progress(node: nsh_core::NodeId) -> Option<i32> {
+/// History changes within a document can skip both NSH navigation callbacks.
+/// Read only the current top-level location and Android's loading estimate.
+pub(crate) async fn page_status(node: nsh_core::NodeId) -> Option<PageStatus> {
     on_ui(move |env| {
+        // NSH wraps the WebView in a single-child native view.
         let Some(host) = native_view(env, node)? else {
             return Ok(None);
         };
@@ -56,7 +57,18 @@ pub(crate) async fn progress(node: nsh_core::NodeId) -> Option<i32> {
         if page.is_null() || !env.is_instance_of(&page, "android/webkit/WebView")? {
             return Ok(None);
         }
-        Ok(Some(env.call_method(page, "getProgress", "()I", &[])?.i()?))
+        let progress = env.call_method(&page, "getProgress", "()I", &[])?.i()?;
+        let url = env
+            .call_method(&page, "getUrl", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let home = if url.is_null() {
+            false
+        } else {
+            let url = JString::from(url);
+            let location = env.get_string(&url)?;
+            login::page(&location.to_string_lossy()) == Some(Page::Home)
+        };
+        Ok(Some(PageStatus { progress, home }))
     })
     .await
     .ok()

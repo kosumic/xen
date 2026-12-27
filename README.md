@@ -7,10 +7,12 @@ Xen is an independent Android client for X, built in Rust with [Native Shell 0.1
 ## Sign in with an X account
 
 1. Tap **Sign in with X**. Xen opens `https://x.com/i/flow/login` in a temporary Android WebView.
-2. Use X’s own username, email or phone sign-in and complete any verification on X. Navigation is limited to `x.com`, so sign-in with an external provider may be unavailable. If X finishes without returning you to Xen, tap **Continue**.
+2. Enter your username, email or phone on X’s page. Tap **Hide keyboard** if the keyboard covers **Continue**. Use **Continue** inside X’s form and complete any verification X requests. Navigation is limited to `x.com`, so sign-in with an external provider may be unavailable.
 3. Xen closes the WebView and asks X to confirm the signed-in account. After confirmation, **Following** opens in the native client. Tap your avatar and **Sign out** to remove the saved session.
 
-The first load can take a while on a slow connection. The percentage shows Android’s progress loading the page. X may still be preparing the sign-in form after the percentage disappears. If the X logo stays on screen, **Reload** opens a fresh copy of the sign-in page and discards any unfinished form.
+The percentage shows Android’s progress loading the page. X may still be preparing the form after the percentage disappears. If the device goes offline, reconnect before continuing. If the logo or form stays stuck, **Reload** opens a fresh copy of the sign-in page and discards unfinished entries.
+
+Xen watches for X’s home page, including when X updates the screen without a full page load. If you’ve finished on X and the page stays open, tap **Check sign-in**. This checks for a completed session on your device and starts account verification if one is available. It never submits or repeats a form entry.
 
 **Checking your account** shows which step Xen is waiting for. A temporary network failure offers **Retry check** so you can continue without typing your password again. Xen keeps this pending session in memory until X confirms your profile. Cancelling, closing the app’s process, an access denial or the ten-minute sign-in deadline discards it. Reloads and retries share that deadline.
 
@@ -79,7 +81,7 @@ The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the screens 
 
 Run `nsh test` or `cargo test --locked` for [website session tests](src/site/tests.rs) and [Android behavior tests](tests/android.rs). They use NSH’s headless engine, in-memory storage and synthetic responses. No account is required.
 
-The Android 16 emulator checks covered X’s public sign-in form, cancellation, an interrupted sign-in and the native offline timeline. A separate disconnected test build used a fictional account to exercise Android cookie cleanup, Keystore persistence, session renewal, ad filtering and sign-out. The headless tests cover slow downloads, retrying a profile check, cancellation, expiry and access denials. Live signed-in timelines and account changes remain unverified.
+The Android 16 emulator checks covered X’s public sign-in form, keyboard visibility, connection loss, cancellation, an interrupted sign-in and the native offline timeline. Disconnected tests used a local page to check both orders of events when X changes pages and the session arrives. A fictional account exercised Android cookie cleanup, Keystore persistence, session renewal, ad filtering and sign-out. The headless tests cover slow downloads, retrying a profile check, cancellation, expiry and access denials. Live signed-in timelines and account changes remain unverified.
 
 ## Sample photos
 

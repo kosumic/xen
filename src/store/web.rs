@@ -58,7 +58,8 @@ impl Store {
         dismiss_keyboard();
         let serial = self.login_serial.replace(self.login_serial.get() + 1) + 1;
         self.web_state.set(WebState::Opening);
-        self.web_busy.set(false);
+        self.web_reading.replace(false);
+        self.web_incomplete.set(false);
         self.panel.set(Some(Panel::WebLogin));
         self.task(async move {
             let result = login::open().await;
@@ -112,22 +113,23 @@ impl Store {
     }
 
     pub fn web_continue(self, automatic: bool) {
-        if self.web_state.get() != WebState::Ready || self.web_busy.get() {
+        // A local cookie read must not toggle the controls under the user's
+        // finger or cause repeated accessibility events while X settles.
+        if self.web_state.get() != WebState::Ready || self.web_reading.replace(true) {
             return;
         }
         let serial = self.login_serial.get();
-        self.web_busy.set(true);
         self.task(async move {
             let result = login::session().await;
             if !self.web_current(serial) {
                 return;
             }
-            self.web_busy.set(false);
+            self.web_reading.replace(false);
             let session = match result {
                 Err(e) => return self.web_error(&e.to_string()),
                 Ok(None) => {
                     if !automatic {
-                        self.notify("Finish signing in on x.com first.");
+                        self.web_incomplete.set(true);
                     }
                     return;
                 }

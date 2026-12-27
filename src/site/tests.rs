@@ -1,6 +1,7 @@
 //! All responses are synthetic. This host-only harness never needs an X account.
 use std::{
-    sync::Arc,
+    cell::RefCell,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -12,7 +13,30 @@ use serde_json::{Value, json};
 use super::{Session, decode, login};
 use crate::model::Feed;
 
+type TestPage = Arc<Mutex<(&'static str, bool)>>;
+thread_local! {
+    // Each test shares only its own simulated WebView with NSH's app thread.
+    static WEB_PAGE: RefCell<TestPage> = RefCell::default();
+}
+
+fn set_page(url: &'static str, signed_in: bool) {
+    WEB_PAGE.with_borrow(|page| *page.lock().unwrap() = (url, signed_in));
+}
+
+pub(crate) async fn page_status(_: nsh_core::NodeId) -> Option<login::PageStatus> {
+    let url = WEB_PAGE.with_borrow(|page| page.lock().unwrap().0);
+    let home = login::page(url) == Some(login::Page::Home);
+    Some(login::PageStatus {
+        // Assets may still be loading when the website completes sign-in.
+        progress: if home { 72 } else { 100 },
+        home,
+    })
+}
+
 pub(super) fn sign_in_fixture() -> String {
+    if !WEB_PAGE.with_borrow(|p| p.lock().unwrap().1) {
+        return String::new();
+    }
     "auth_token=local-only-grant; ct0=fixture-csrf; unrelated=private-sample".to_owned()
 }
 
@@ -86,10 +110,20 @@ fn sign_in(
 }
 
 fn start(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
+    let (mut app, network, storage) = open_login(routes)?;
+    set_page(login::URL, true);
+    app.press("Check sign-in")?;
+    Ok((app, network, storage))
+}
+
+fn open_login(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
+    let page = Arc::new(Mutex::new((login::URL, false)));
+    WEB_PAGE.set(page.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let network = Arc::new(StubNetwork::new(routes).with_clock(clock.clone()));
     let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(Root::of::<crate::App>().url_schemes(["dev.kosumi.xen"]));
+    let root = Root::new::<crate::App>(move || WEB_PAGE.set(page.clone()));
+    let mut config = EngineConfig::new(root.url_schemes(["dev.kosumi.xen"]));
     config.environment = Environment {
         os: Os::Android,
         idiom: Idiom::Phone,
@@ -102,8 +136,7 @@ fn start(routes: Vec<(String, StubRoute)>) -> Result<App, String> {
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("Sign in with X")?;
     app.press("Sign in with X")?;
-    app.wait_for("Continue")?;
-    app.press("Continue")?;
+    app.wait_for("Check sign-in")?;
     Ok((app, network, storage))
 }
 
@@ -503,16 +536,16 @@ fn native_posts_keep_repost_context_long_text_media_and_engagement() {
 
 #[test]
 fn only_a_complete_unambiguous_x_session_can_start_verification() {
-    assert!(login::trusted("https://x.com/i/flow/login"));
+    assert!(login::page(login::URL) == Some(login::Page::Other));
     for url in [
-        "https://x.com.evil.test/",
-        "http://x.com/",
-        "https://user@x.com/",
-        "https://x.com:8443/",
-        "https://x.com@elsewhere.test/",
+        "https://x.com.evil.test/home",
+        "http://x.com/home",
+        "https://user@x.com/home",
+        "https://x.com:8443/home",
+        "https://x.com@elsewhere.test/home",
         "file:///tmp/",
     ] {
-        assert!(!login::trusted(url));
+        assert!(login::page(url).is_none());
     }
     for header in [
         "",
@@ -524,6 +557,36 @@ fn only_a_complete_unambiguous_x_session_can_start_verification() {
     ] {
         assert!(!matches!(Session::from_sign_in(header), Ok(Some(_))));
     }
+}
+
+#[test]
+fn in_page_login_waits_for_home_and_the_grant_then_checks_once() -> Result<(), String> {
+    let (mut app, network, _) = open_login(vec![route(HOME_PAGE, 503, "")])?;
+    set_page("https://x.com/account/access?next=/home", true);
+    app.wait(Duration::from_secs(3))?;
+    assert!(network.requests().is_empty());
+    set_page("https://x.com/home?source=test#section", false);
+    app.wait(Duration::from_secs(3))?;
+    assert!(network.requests().is_empty());
+    set_page("https://x.com/home?source=test#section", true);
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Retry check")?;
+    app.wait(Duration::from_secs(5))?;
+    assert_eq!(network.requests().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn closed_sign_in_ignores_a_late_web_session() -> Result<(), String> {
+    let (mut app, network, _) = open_login(vec![])?;
+    set_page("https://x.com/home/", false);
+    app.wait(Duration::from_secs(3))?;
+    app.press("label:Close")?;
+    set_page("https://x.com/home/", true);
+    app.wait(Duration::from_secs(3))?;
+    app.wait_for("Explore offline")?;
+    assert!(network.requests().is_empty());
+    Ok(())
 }
 
 #[test]

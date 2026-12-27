@@ -12,20 +12,39 @@ pub const URL: &str = "https://x.com/i/flow/login";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
 
 #[cfg(target_os = "android")]
-pub(crate) use super::android::progress;
+pub(crate) use super::android::page_status;
 
-#[cfg(not(target_os = "android"))]
-pub(crate) async fn progress(_: nsh_core::NodeId) -> Option<i32> {
+pub(crate) struct PageStatus {
+    pub progress: i32,
+    pub home: bool,
+}
+
+#[cfg(all(not(target_os = "android"), not(test)))]
+pub(crate) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
     None
 }
 
-pub fn trusted(url: &str) -> bool {
-    Url::parse(url).is_ok_and(|url| {
+#[cfg(all(not(target_os = "android"), test))]
+pub(crate) use super::tests::page_status;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Page {
+    Home,
+    Other,
+}
+
+/// Classify the top-level location without keeping its URL or query string.
+pub(crate) fn page(url: &str) -> Option<Page> {
+    let url = Url::parse(url).ok().filter(|url| {
         url.scheme() == "https"
             && url.host_str() == Some("x.com")
             && url.port().is_none()
             && url.username().is_empty()
             && url.password().is_none()
+    })?;
+    Some(match url.path() {
+        "/home" | "/home/" => Page::Home,
+        _ => Page::Other,
     })
 }
 

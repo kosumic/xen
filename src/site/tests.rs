@@ -307,6 +307,194 @@ fn feed(post: Value) -> String {
     json!({"data":timeline(json!([item(post)]))}).to_string()
 }
 
+const PROFILE_ONLY: &str =
+    r#"{queryId:"sample_Viewer",operationName:"Viewer",operationType:"query"}"#;
+const SPLIT_HOME: &str = r#"
+    {queryId:"sample_HomeLatestTimeline",operationName:"HomeLatestTimeline",operationType:"query",metadata:{featureSwitches:["include_context"],fieldToggles:[]}},
+    {queryId:"sample_HomeTimeline",operationName:"HomeTimeline",operationType:"query"}
+"#;
+const HOME_FILE: &str = "GET https://abs.twimg.com/responsive-web/client-web/shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain.*";
+
+#[test]
+fn both_home_tabs_use_the_sites_separate_file_without_sending_it_account_data() -> Result<(), String>
+{
+    for hint in [
+        r#"<link rel="preload" href="https://abs.twimg.com/responsive-web/client-web/shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain.123456789abcdef0a.js">"#,
+        r#"<script>let names={85:"shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain"},hashes={85:"123456789abcdef0"}</script>"#,
+    ] {
+        let html = format!(
+            r#"{HTML}{hint}<script>let flags={{"include_context":{{"value":true}}}}</script>"#
+        );
+        let (mut app, network, _) = start(vec![
+            route(HOME_PAGE, 200, &html),
+            route(SCRIPT, 200, PROFILE_ONLY),
+            route(
+                "GET https://abs.twimg.com/responsive-web/client-web/shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain.123456789abcdef0a.js",
+                200,
+                SPLIT_HOME,
+            ),
+            route(HOME, 200, &feed(tweet("24", "Following a split timeline"))),
+            route(
+                FOR_YOU,
+                200,
+                &feed(tweet("25", "Recommended from a split timeline")),
+            ),
+            route(VIEWER, 200, &viewer().to_string()),
+        ])?;
+        app.wait_for("Following a split timeline")?;
+        app.wait_for("label:Compose")?;
+        app.press("For you")?;
+        app.wait_for("Recommended from a split timeline")?;
+        let requests = network.requests();
+        let files: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.starts_with("https://abs.twimg.com/"))
+            .collect();
+        assert_eq!(files.len(), 2);
+        for request in files {
+            assert!(!request.follow_redirects);
+            assert!(!request.headers.iter().any(|(key, _)| matches!(
+                key.to_ascii_lowercase().as_str(),
+                "cookie" | "x-csrf-token" | "authorization"
+            )));
+        }
+        let req = requests
+            .iter()
+            .find(|r| r.url.ends_with("/HomeLatestTimeline"))
+            .unwrap();
+        let HttpBody::Bytes(body) = &req.body else {
+            panic!("Expected a timeline request")
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap()["features"]["include_context"],
+            true
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_session_with_a_modern_loader_can_open_home_without_repeating_sign_in() -> Result<(), String>
+{
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "resume-site".into())]);
+    let routes = vec![
+        route(
+            HOME_PAGE,
+            200,
+            r#"<link rel="modulepreload" href="https://abs.twimg.com/x-web/x-web/entry-client-logged-in-abc123.js" crossorigin="" fetchpriority="high" />"#,
+        ),
+        route(
+            "GET https://abs.twimg.com/x-web/x-web/entry-client-logged-in-abc123.js",
+            200,
+            r#"import("./assets/startup-dynamic-demo.js")"#,
+        ),
+        route(HOME_FILE, 200, SPLIT_HOME),
+        route(
+            "GET https://abs.twimg.com/responsive-web/client-web/main.*",
+            200,
+            PROFILE_ONLY,
+        ),
+        route(HOME, 200, &feed(tweet("26", "A compatible Home page"))),
+        route(VIEWER, 200, &viewer().to_string()),
+    ];
+    let (mut app, network, _) = launch(storage, routes, login::HOME)?;
+    set_page(login::HOME, true);
+    app.wait(Duration::from_secs(2))?;
+    app.wait_for("A compatible Home page")?;
+    app.wait_for("label:Compose")?;
+    assert_eq!(
+        network
+            .requests()
+            .iter()
+            .filter(|req| req.url.ends_with("/HomeLatestTimeline"))
+            .count(),
+        1
+    );
+    assert!(
+        !network
+            .requests()
+            .iter()
+            .any(|req| req.url.contains("startup-dynamic") || req.url.contains("api.x.com"))
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_home_metadata_and_server_errors_are_distinct_and_do_not_replay() -> Result<(), String> {
+    for (file, status, reason) in [
+        (
+            PROFILE_ONLY,
+            200,
+            "couldn’t find Following in X’s website files",
+        ),
+        (SPLIT_HOME, 404, "HTTP 404"),
+        (SPLIT_HOME, 422, "HTTP 422"),
+    ] {
+        let (mut app, network, _) = start(vec![
+            route(HOME_PAGE, 200, HTML),
+            route(SCRIPT, 200, PROFILE_ONLY),
+            route(HOME_FILE, 200, file),
+            route(HOME, status, "private website response"),
+        ])?;
+        app.wait_for("Couldn’t load Home")?;
+        let message = app.screen().texts().join(" ");
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("private website response"));
+        assert_eq!(network.requests().len(), if status == 200 { 3 } else { 4 });
+        app.press("Use x.com in Xen")?;
+        app.wait_for("Xen · x.com")?;
+        assert_eq!(network.requests().len(), if status == 200 { 3 } else { 4 });
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_or_redirected_home_file_stops_before_any_account_request() -> Result<(), String> {
+    for (status, response, reason) in [
+        (403, "denied", "HTTP 403"),
+        (302, "moved", "HTTP 302"),
+        (200, "<html>Verification required</html>", "Check x.com"),
+    ] {
+        let (mut app, network, _) = start(vec![
+            route(HOME_PAGE, 200, HTML),
+            route(SCRIPT, 200, PROFILE_ONLY),
+            route(HOME_FILE, status, response),
+        ])?;
+        app.wait_for("Couldn’t load Home")?;
+        let message = app.screen().texts().join(" ");
+        assert!(message.contains(reason), "{message}");
+        assert_eq!(network.requests().len(), 3);
+        assert!(
+            network
+                .requests()
+                .iter()
+                .all(|r| !r.follow_redirects && !r.url.contains("/i/api/"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_profile_definition_does_not_discard_an_available_timeline() -> Result<(), String> {
+    let (mut app, network, _) = start(vec![
+        route(HOME_PAGE, 200, HTML),
+        route(SCRIPT, 200, SPLIT_HOME),
+        route(HOME, 200, &feed(tweet("27", "Still readable"))),
+    ])?;
+    app.wait_for("Still readable")?;
+    app.wait_for("Read-only Home")?;
+    assert!(app.screen().id("label:Compose").is_err());
+    app.press("Details")?;
+    assert!(
+        app.screen()
+            .texts()
+            .join(" ")
+            .contains("couldn’t find account verification")
+    );
+    assert_eq!(network.requests().len(), 3);
+    Ok(())
+}
+
 #[test]
 fn account_sign_in_uses_native_timelines_and_keeps_session_on_device() -> Result<(), String> {
     let (mut app, network, storage) = sign_in(

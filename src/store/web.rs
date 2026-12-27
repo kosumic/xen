@@ -122,6 +122,11 @@ impl Verification {
             Error::Timeout => format!("Timed out while {action}."),
             Error::Unavailable => format!("X was unavailable while {action}."),
             Error::Connection => format!("Lost the connection while {action}."),
+            Error::Website {
+                status: 404 | 422, ..
+            } => {
+                format!("There was a problem {action}. {error}")
+            }
             Error::Website { .. } => match self {
                 Self::Home => format!(
                     "Xen couldn’t load your X home page. {error} Check x.com for sign-in or verification prompts."
@@ -501,10 +506,11 @@ impl Store {
                 // A profile-only refusal doesn't invalidate the Home page
                 // that X already returned. Never retry the refused operation.
                 Err(
-                    e @ Error::Website {
+                    e @ (Error::MissingOperation(_)
+                    | Error::Website {
                         status: 403,
                         code: None,
-                    },
+                    }),
                 ) => {
                     self.profile_state
                         .set(Some(ProfileState::Limited(e.to_string())));

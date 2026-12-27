@@ -8,10 +8,12 @@ use super::Session;
 use crate::http::{Error, Result};
 
 const DIRTY: &str = "web-sign-in-open";
-// Previously saved Home sessions get one native launch. An explicit choice
-// to continue on the website must survive restarts without more native calls.
+// The 0.4.0 test build recorded the website as the fallback even when the
+// native lookup had failed before it could request Home. Give that session
+// one launch with split-file support. Keep subsequent site choices separate.
 const LEGACY_HOME: &str = "resume-home";
-const RESUME: &str = "resume-site";
+const LEGACY_FALLBACK: &str = "resume-site";
+const RESUME: &str = "website-only";
 pub const URL: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 static TRANSITION: Mutex<()> = Mutex::const_new(());
@@ -59,12 +61,15 @@ pub(crate) fn page(url: &str) -> Option<Page> {
 pub fn saved() -> bool {
     matches!(
         Storage::get_item(DIRTY).as_deref(),
-        Some(RESUME | LEGACY_HOME)
+        Some(RESUME | LEGACY_HOME | LEGACY_FALLBACK)
     )
 }
 
 pub fn upgrade_home() -> bool {
-    Storage::get_item(DIRTY).as_deref() == Some(LEGACY_HOME)
+    matches!(
+        Storage::get_item(DIRTY).as_deref(),
+        Some(LEGACY_HOME | LEGACY_FALLBACK)
+    )
 }
 
 fn mark(value: &str) -> Result<()> {

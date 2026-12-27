@@ -32,8 +32,7 @@ fn status(response: &HttpResponse) -> Result<()> {
         200..=299 => Ok(()),
         401 => Err(Error::Expired),
         429 => Err(Error::RateLimited),
-        404 | 422 => Err(operations::UNAVAILABLE.into()),
-        status @ (300..=399 | 402 | 403) => {
+        status @ (300..=399 | 402..=404 | 422) => {
             // A refusal may also carry an X error code. Ignore redirect
             // destinations, free-form messages and large error documents.
             let code = if matches!(status, 402 | 403) && response.body.len() <= 64 * 1024 {
@@ -204,12 +203,27 @@ impl Session {
         Ok(response)
     }
 
-    async fn operation(&self, name: &str, report: &dyn Fn(Verification)) -> Result<Operation> {
-        let mut guard = self.catalog.lock().await;
-        self.active()?;
-        if let Some(catalog) = guard.as_ref() {
-            return catalog.get(name);
+    async fn website_file(&self, url: &str, report: &dyn Fn(Verification)) -> Result<Vec<u8>> {
+        if !url.starts_with("https://abs.twimg.com/") {
+            return Err(Error::Cancelled);
         }
+        report(Verification::Download);
+        // Static files must never go through the credentialed send() path.
+        let asset = self
+            .fetch(
+                HttpRequest::get(url).header("User-Agent", AGENT),
+                BUNDLE_TIMEOUT,
+            )
+            .await?;
+        status(&asset)?;
+        report(Verification::Reading);
+        if asset.body.trim_ascii_start().starts_with(b"<") {
+            return Err("X returned a page instead of a website file. Check x.com for verification prompts.".into());
+        }
+        Ok(asset.body)
+    }
+
+    async fn load_catalog(&self, report: &dyn Fn(Verification)) -> Result<Catalog> {
         report(Verification::Home);
         let page = self
             .send(
@@ -221,27 +235,40 @@ impl Session {
         let body = zeroize::Zeroizing::new(page.body);
         let html = std::str::from_utf8(&body).map_err(|_| Error::from(INVALID))?;
         let url = operations::bundle(html)?;
-        report(Verification::Download);
-        let asset = self
-            .fetch(
-                HttpRequest::get(url).header("User-Agent", AGENT),
-                BUNDLE_TIMEOUT,
-            )
-            .await?;
-        status(&asset)?;
+        let asset = self.website_file(url, report).await?;
         // Parsing a multi-megabyte website asset must not block the UI thread.
-        report(Verification::Reading);
-        let catalog = nsh_core::prelude::blocking(move || {
+        nsh_core::prelude::blocking(move || {
             let html = std::str::from_utf8(&body).map_err(|_| Error::from(INVALID))?;
-            let client = std::str::from_utf8(&asset.body).map_err(|_| Error::from(INVALID))?;
+            let client = std::str::from_utf8(&asset).map_err(|_| Error::from(INVALID))?;
             Catalog::new(html, client)
         })
         .await
-        .map_err(|_| Error::from(INVALID))??;
+        .map_err(|_| Error::from(INVALID))?
+    }
+
+    async fn operation(&self, name: &str, report: &dyn Fn(Verification)) -> Result<Operation> {
+        let mut guard = self.catalog.lock().await;
         self.active()?;
-        let operation = catalog.get(name);
-        *guard = Some(catalog);
-        operation
+        let catalog = match guard.as_ref() {
+            Some(catalog) => catalog,
+            None => guard.insert(self.load_catalog(report).await?),
+        };
+        if let Some(url) = catalog.additional_file(name) {
+            let asset = self.website_file(url, report).await?;
+            let mut catalog = guard.take().ok_or(Error::Cancelled)?;
+            let name = name.to_owned();
+            *guard = Some(
+                nsh_core::prelude::blocking(move || {
+                    let client = std::str::from_utf8(&asset).map_err(|_| Error::from(INVALID))?;
+                    catalog.add_queries(&name, client);
+                    Ok::<_, Error>(catalog)
+                })
+                .await
+                .map_err(|_| Error::from(INVALID))??,
+            );
+        }
+        self.active()?;
+        guard.as_ref().ok_or(Error::Cancelled)?.get(name)
     }
 
     pub(super) async fn query(&self, name: &str, vars: Value) -> Result<Value> {

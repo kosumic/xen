@@ -4,7 +4,7 @@ Xen is an independent ARM64 Android client for X, built in Rust with [Native She
 
 ## Native Home
 
-Choose **Sign in with X**. Enter your account details and complete verification on X’s page. Xen closes the page when X reaches Home and provides a session. **Following** opens automatically. The app also tries native Home once for website sessions saved by Xen 0.3.0.
+Choose **Sign in with X**. Enter your account details and complete verification on X’s page. Xen closes the page when X reaches Home and provides a session. It requests **Following** automatically. The app also tries native Home once for website sessions saved by Xen 0.3.0 or the 0.4.0 test build.
 
 Xen draws posts, photos, threads and the navigation controls in Rust. Swipe between **For you** and **Following**, pull down to refresh, or scroll for older posts. Tap the top-left avatar to reach your account menu. **Timeline settings** controls muted words, hidden posts, reposts and appearance.
 
@@ -14,12 +14,14 @@ The native client uses the website session approach of [MaterialX](https://githu
 | --- | --- |
 | Home loads | Shows the first page immediately, then asks X to identify the signed-in account. |
 | Profile confirmed | Enables account actions without reloading Home. Saves the verified account in the Android Keystore-backed vault. |
-| Profile alone receives HTTP 403 with no X error code | Keeps the permitted timeline read-only. **Details** explains the refusal. Further Home pages and the other tab still require successful responses from X. |
+| The website lacks a profile lookup or the profile alone receives HTTP 403 with no X error code | Keeps the permitted timeline read-only. **Details** explains why. Further Home pages and the other tab still require successful responses from X. |
 | Network interruption | Offers **Retry check**. A profile retry leaves the posts and active tab in place. |
 | Home refused or verification required | Stops the native attempt. **Use x.com in Xen** can return to the website with its existing session if X still accepts it. |
 | Session expired | Clears the account and returns to sign-in. |
 
 The verified native client includes profiles, search, bookmarks, mentions, a photo viewer and a composer. Live account changes require confirmation from X. Private conversations open in X Chat.
+
+X can publish the Home tabs in a separate website file. Xen looks for the file linked by the page or identified in its file list. For recognized versions that omit the filename, Xen knows the addresses of two public X files containing read-only query definitions. It sends them no session headers and never executes downloaded code in Rust. Those addresses can go stale. A missing definition is reported separately from an HTTP error. Xen does not retry a refusal using another file or app identity.
 
 ## Website and offline options
 

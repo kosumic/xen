@@ -1,19 +1,14 @@
 {
   "name": "Xen",
   "id": "dev.kosumi.xen",
-  "version": "0.5.0",
-  "build": 6,
+  "version": "0.6.0",
+  "build": 7,
   "rust": ".",
   "root": "App",
   "appearance": "system",
   "icon": { "android": { "foreground": "./assets/icon.png", "background": "#000000" } },
   "android": { "targetSdk": 36 },
   "capabilities": {
-    "network": { "hosts": ["x.com", "abs.twimg.com", "pbs.twimg.com", "video.twimg.com"] },
-    "webview": { "hosts": ["x.com"] },
-    "openUrl": { "schemes": ["https"] },
-    "clipboard": true,
-    "picker": true,
-    "share": true
+    "webview": { "hosts": ["x.com"] }
   }
 }

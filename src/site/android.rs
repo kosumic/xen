@@ -9,8 +9,8 @@ use nsh::{
 };
 use nsh_core::prelude::{blocking, run_on_main_thread};
 
+use super::login::Result;
 use super::login::{self, PageStatus};
-use crate::http::{Error, Result};
 
 async fn on_ui<T: Send + 'static>(
     f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<T> + Send + 'static,
@@ -19,9 +19,7 @@ async fn on_ui<T: Send + 'static>(
         .await
         .ok()
         .and_then(std::result::Result::ok)
-        .ok_or_else(|| {
-            Error::from("Android couldn’t open a private sign-in. Check Android System WebView.")
-        })
+        .ok_or("Android couldn’t open a private sign-in. Check Android System WebView.")
 }
 
 fn manager<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JObject<'a>> {
@@ -79,7 +77,7 @@ pub(crate) async fn page_status(node: nsh_core::NodeId) -> Option<PageStatus> {
     .flatten()
 }
 
-pub(super) async fn secure(enabled: bool) -> Result<()> {
+pub(super) async fn secure() -> Result<()> {
     on_ui(move |env| {
         let activity = presenting_activity(env)?.ok_or(jni::errors::Error::NullPtr("activity"))?;
         let window = env
@@ -91,12 +89,7 @@ pub(super) async fn secure(enabled: bool) -> Result<()> {
             )?
             .l()?;
         // FLAG_SECURE keeps sign-in out of screenshots and the recent-apps preview.
-        env.call_method(
-            window,
-            if enabled { "addFlags" } else { "clearFlags" },
-            "(I)V",
-            &[JValue::Int(0x2000)],
-        )?;
+        env.call_method(window, "addFlags", "(I)V", &[JValue::Int(0x2000)])?;
         Ok(())
     })
     .await
@@ -114,7 +107,7 @@ pub(super) async fn flush() -> Result<()> {
     .await
     .ok()
     .and_then(std::result::Result::ok)
-    .ok_or_else(|| Error::from("Android couldn’t finish saving changes to the website session."))
+    .ok_or("Android couldn’t finish saving changes to the website session.")
 }
 
 pub(super) async fn clear() -> Result<()> {
@@ -146,11 +139,10 @@ pub(super) async fn clear() -> Result<()> {
         })
         .await?
         {
-            // Persist the empty cookie jar before the recovery marker is
-            // removed. CookieManager.flush() may block on disk I/O.
+            // Persist the empty cookie jar before opening the sign-in page.
             return flush().await;
         }
         nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
     }
-    Err("Android couldn’t clear the sign-in window. Close Xen and try again.".into())
+    Err("Android couldn’t clear the sign-in window. Close Xen and try again.")
 }

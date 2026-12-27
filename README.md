@@ -1,33 +1,23 @@
 # Xen for Android
 
-Xen is an independent ARM64 Android client for X, built in Rust with [Native Shell 0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1). It installs as `dev.kosumi.xen`. Android builds use X’s own sign-in page and require no developer registration, client ID or API credits.
+Xen opens the mobile X website in a single, full-screen Android WebView. It is an independent Rust app built with [Native Shell 0.11.1](https://github.com/longbridge/nsh/releases/tag/v0.11.1), with package ID `dev.kosumi.xen`. Sign in on x.com with your normal account. Xen needs no developer registration, client ID or API credits.
 
-## Native Home
+## Using Xen
 
-Choose **Sign in with X** and complete any verification on X’s page. When the signed-in page displays posts on Home, Xen automatically draws them with Rust and NSH. The same Android WebView stays open behind the native list. X loads the posts and manages your session. Xen makes no separate Following or profile request during sign-in. Existing Xen website sessions reopen in native Home when X accepts them.
+- The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. Xen 0.6 removes the native timeline, mode switch, offline demo and separate profile and feed requests.
+- Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site and exits from Home.
+- Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
+- If the site fails to load, reconnect and choose **Try again**. **Clear local session** on the error screen asks for confirmation before removing cookies and site storage from Xen. It leaves other apps and browsers signed in.
 
-- Swipe or tap **For you** and **Following** when X displays both tabs in English. With other labels, Xen shows the current feed without guessing which tab is active.
-- Scroll toward the bottom or tap **Load more posts** to move forward in the page. Pull down to refresh Home. Photos open in Xen’s native viewer.
-- Use **More actions** to hide a post or copy its link. The top-left menu can hide reposts, restore hidden posts, refresh Home or sign out.
-- Tap the post text to open the original on X for replies, likes and reposts. Profiles, search, bookmarks, notifications, messages and composing also open on x.com inside Xen. Use the link icon to see the underlying page.
+## Local ad filtering
 
-A website login can succeed while a separate request from another client receives HTTP 403. The earlier client took inspiration from [MaterialX](https://github.com/Grabstertv/MaterialX). Xen 0.5 uses the posts X already renders on the page. If X asks for verification, displays an error, or changes its markup, the website remains available. Some quotes, cards, videos and long posts may appear only in full on X.
+Filtering is on automatically. [The filter](src/site/filter.js) hides posts, trends and suggested accounts with recognized ad labels or promotion markers. It also checks post text for common sponsorship disclosures such as `#ad` and `#sponsored`. It checks newly loaded rows as you scroll and restores rows that X reuses for ordinary posts. Filtering pauses on sign-in, account verification, settings, message and composer pages.
 
-## Website and offline options
-
-- **Use x.com in Xen** keeps X’s website visible across restarts. Choose **Read natively** on Home to switch to the native list.
-- **Explore offline** uses fictional accounts and sample posts. Posts, photos and reactions stay on the device. **For you** ranks those sample posts by likes and reposts. The avatar menu exits the preview. Xen never substitutes examples for a failed live feed.
-
-Xen filters marked promotions and common sponsorship disclosures locally. It can miss unlabeled promotions or hide posts discussing disclosures. Website filtering depends on X’s markup and does not stop the site loading its own resources.
-
-<img src="docs/welcome.png" alt="Xen sign-in options" width="220"> <img src="docs/following-light.png" alt="Native timeline in light mode" width="220"> <img src="docs/following-dark.png" alt="Native timeline in dark mode" width="220">
+This changes what appears on screen. X can still load its resources and count impressions. Unlabeled promotions and new layouts can slip through, and posts discussing sponsorship tags may be hidden.
 
 ## Session privacy
 
-- Type passwords and verification codes only into X’s page. Xen never reads those fields or imports another browser’s cookies. Android screenshot protection covers the WebView. External login providers may be unavailable because navigation stays on x.com.
-- **Hide keyboard** makes room for X’s controls. **Reload** reopens the public login URL and discards unfinished entries. The page percentage is Android’s estimate. The sign-in screen times out after ten minutes.
-- Android WebView manages the website’s first-party cookies, storage and cache. The native reader keeps a window of up to 256 posts in memory. It reads up to 32 rendered articles per snapshot, accepts only validated post links and image locations, and does not intercept X’s network traffic. The reader discards its posts when you leave. Preferences such as hidden post IDs persist on this device.
-- **Sign out** clears the website session in Xen. Use X’s account settings to revoke a session on the server. Xen has its own app identity. Android has no developer sign-in or OAuth callback registration.
+Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and leaves credentials, cookies and posts in the WebView. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service. Android screenshot protection covers the WebView.
 
 ## Build and install
 
@@ -39,7 +29,7 @@ nix develop
 nsh check
 cargo test --locked
 ./scripts/package-android.sh --out dist
-"$ANDROID_HOME/platform-tools/adb" install -r dist/Xen.apk
+"$ANDROID_HOME/platform-tools/adb" -d install -r dist/Xen.apk
 ```
 
 The script builds an ARM64-only APK and signs it with the local Android debug key by default. It passes output and signing options through to `nsh package`.
@@ -54,10 +44,8 @@ nix develop -c ./scripts/package-android.sh --out dist
 
 ## Development
 
-The app starts in [src/lib.rs](src/lib.rs). [src/ui](src/ui) builds the native screens. [src/store/web.rs](src/store/web.rs) owns website lifecycles and navigation. [src/store/reader.rs](src/store/reader.rs) manages the native timeline. [src/site](src/site) contains Android bindings, article validation, local ad filtering and the older transport for previously verified accounts.
+[src/lib.rs](src/lib.rs) registers the app. [src/site](src/site) handles the WebView, Android Back, session recovery, load errors and the local filter.
 
-Run `cargo test --locked` and `nsh check` in the Nix shell. The host tests use NSH’s headless engine, in-memory storage and synthetic responses, including legacy sign-in fixtures. They cover automatic native Home, verification prompts, tab changes, pagination, session resumption, local sign-out, filtering, cancellation, expiry and offline behavior. Open [tests/filter.html](tests/filter.html) in a browser to check promoted posts, ordinary posts with tracking elements and recycled rows. A live X account is only needed to check the actual signed-in service.
+Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
 
-## Sample photos
-
-The fictional sample accounts use [Unsplash](https://unsplash.com/license) photography. The bundled images are [Alex](https://images.unsplash.com/photo-1500648767791-00dcc994a43e), [Lena](https://images.unsplash.com/photo-1534528741775-53994a69daeb), [Noah](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d), [Maya](https://images.unsplash.com/photo-1531123897727-8f129e1688ce), [Leo](https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d), [peaks](https://images.unsplash.com/photo-1519681393784-d120267933ba), [city](https://images.unsplash.com/photo-1519501025264-65ba15a82390), [ridge](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) and [lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e).
+Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.

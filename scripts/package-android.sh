@@ -12,8 +12,6 @@ for arg in "$@"; do
   esac
 done
 
-# Android uses the first-party sign-in page. Ignore legacy developer setup.
-unset X_CLIENT_ID
 # NSH copies the runtime's permissions along with its dex. A Nix runtime
 # leaves this generated copy read-only, which breaks the next package build.
 dex=.nsh/rust-describe/android-rust-release/classes.dex

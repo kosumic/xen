@@ -1,42 +1,170 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Xen timeline filter</title>
-<p id="result">Checking…</p>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; script-src 'self' 'unsafe-inline'">
+<title>Xen filter checks</title>
+<style>
+  :root {color-scheme:light dark;font:16px/1.35 system-ui}
+  body {margin:0 auto;max-width:40em}
+  #result {padding:1em;margin:0;background:#145b91;color:white;font-weight:bold}
+  .pass {background:#006841!important} .fail {background:#af2020!important}
+  main > * {padding:.6em;border-bottom:1px solid #888}
+</style>
+<p id="result">Checking timeline…</p>
 <main>
   <article data-testid="tweet" id="organic">
     <span data-testid="placementTracking"></span>
     <div data-testid="User-Name"><span>Ad</span></div>
     <div data-testid="tweetText"><span>Ad</span></div>
   </article>
-  <article data-testid="tweet" id="labeled">
-    <span>Ad</span>
-    <div data-testid="tweetText">Sponsored article</div>
+  <article id="mention">
+    <div data-testid="tweetText">A new adventure. I miss the ad-free days. #advice #ad-free</div>
+    <button><span>Promoted</span></button>
+    <a href="#"><span>Sponsored</span></a>
+    <div data-testid="card.wrapper"><span>Ad</span></div>
   </article>
-  <div data-testid="placementTracking">
-    <article data-testid="tweet" id="placement">Promoted placement</article>
+  <article id="quoted">
+    <div data-testid="tweetText">Look at this announcement.</div>
+    <div role="link"><div data-testid="tweetText">Sponsored by a partner. #ad</div></div>
+  </article>
+  <article data-testid="tweet" id="labeled" style="display:grid!important">
+    <span>Ad</span><div data-testid="tweetText">Labeled promotion</div>
+  </article>
+  <div data-testid="placementTracking" id="wrapper">
+    <article data-testid="tweet" id="placement">Paid placement</article>
   </div>
-  <article data-testid="tweet" id="disclosed">
-    <div data-testid="tweetText">A disclosed ad ＃ａｄ</div>
+  <article role="article" id="disclosed">
+    <div data-testid="tweetText">A disclosed ad ＃ａ&#8203;ｄ</div>
   </article>
+  <div data-testid="cellInnerDiv" id="single">
+    <div dir="ltr">Promoted</div>
+    <article data-testid="tweet">Inside a promotion</article>
+  </div>
+  <div data-testid="cellInnerDiv" id="thread">
+    <article id="reply">A reply in a thread</article>
+    <article id="paidReply"><span data-testid="promotedIndicator"></span>Ad in the thread</article>
+  </div>
+  <article id="locale"><div dir="auto">広告</div>Ad</article>
+  <article id="badge"><span aria-label="Sponsored"></span>Ad</article>
+  <article id="paid"><div data-testid="paidPartnership"></div>Partner post</article>
+  <div data-testid="cellInnerDiv" id="trend"><div data-testid="trend"><span data-testid="promotedTrend"></span>Trend</div></div>
+  <div data-testid="UserCell" id="account"><span>Promoted</span>Account</div>
+  <div data-testid="UserCell" id="normalAccount"><div data-testid="User-Name"><span>Ad</span></div>Unpaid account</div>
+  <article id="dynamic"><span id="meta">26m</span>Ordinary post</article>
+  <article id="plainDiv"><div>Ad</div>Promotion</article>
+  <article id="aria" aria-label="Promoted">Promotion</article>
+  <article id="split"><span><span>A</span><span>d</span></span>Promotion</article>
+  <article id="articleBody"><div data-testid="tweetText"><div>Sponsored</div></div></article>
+  <section role="dialog"><article id="dialog"><span>Ad</span>Inside a dialog</article></section>
+  <article id="inlineDialog">
+    <div data-testid="tweetText">Original post</div>
+    <div role="dialog"><span data-testid="promotedIndicator">Promoted</span></div>
+  </article>
+  <article id="quotedPost">
+    <div data-testid="tweetText">Discussing a quoted post</div>
+    <div role="link"><span data-testid="promotedIndicator">Ad</span></div>
+  </article>
+  <article id="trendMention"><div data-testid="tweetText">#adventure and #address</div></article>
+  <article id="inlineAd"><div data-testid="tweetText">A launch! <a href="#">#Ad</a></div></article>
+  <article id="paidText"><div data-testid="tweetText">Paid partnership with Example</div></article>
+  <article id="china"><span>推广</span>推广内容</article>
+  <article id="sponsor"><div data-testid="tweetText">This is a #sponsored_post.</div></article>
+  <div id="moving"><article id="move"><span>Ad</span>Moves between columns</article></div>
+  <div data-testid="placementTracking" id="changing"><article id="before">Post A</article></div>
 </main>
 <script src="../src/site/filter.js"></script>
 <script>
+(async () => {
   const main = document.querySelector("main");
   const result = document.querySelector("#result");
-  function expect(...ids) {
-    const visible = Array.from(main.querySelectorAll("article"))
-      .filter(row => row.getClientRects().length).map(row => row.id);
-    if (visible.join(",") !== ids.join(",")) {
-      result.textContent = "FAIL. Visible posts were " + visible.join(", ");
-      throw new Error(result.textContent);
-    }
+  const byId = id => document.getElementById(id);
+  const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+  let count = 0;
+  function expect(ok, message) {
+    if (!ok) throw Error(message);
+    count++;
   }
-  filterTimeline();
-  expect("organic");
-  document.querySelector("#labeled").innerHTML = '<div data-testid="tweetText">A new adventure</div>';
-  main.insertAdjacentHTML("beforeend", '<article data-testid="tweet" id="late"><span>Promoted</span></article>');
-  queueMicrotask(() => {
-    expect("organic", "labeled");
-    result.textContent = "PASS";
-  });
+  function visible(...ids) {
+    for (const id of ids) expect(byId(id)?.getClientRects().length, id + " should be visible");
+  }
+  function hidden(...ids) {
+    for (const id of ids) expect(byId(id)?.getClientRects().length === 0, id + " should be hidden");
+  }
+  try {
+    // A standalone test loads the same script as the app. In the Android
+    // harness it is installed only by WebView's actual page hooks.
+    if (typeof filterTimeline === "function") {
+      filterTimeline();
+      filterTimeline();
+    }
+    // Android may run the WebView's page-finished hook after this script.
+    for (let i = 0; i < 150 && byId("labeled").getClientRects().length; i++) await wait();
+    await wait();
+    visible("organic","mention","quoted","thread","reply","dynamic","normalAccount");
+    hidden("labeled","placement","disclosed","single","paidReply","locale","badge","paid","trend","account");
+    visible("dialog","articleBody");
+    visible("inlineDialog","quotedPost","trendMention");
+    hidden("inlineAd","paidText","china","sponsor","move");
+    byId("moving").setAttribute("data-testid","cellInnerDiv");
+    await wait();
+    hidden("moving");
+    byId("moving").removeAttribute("data-testid");
+    await wait();
+    visible("moving");
+    hidden("move");
+    hidden("plainDiv","aria","split","before");
+    byId("changing").insertAdjacentHTML("beforeend", '<article id="after">Post B</article>');
+    await wait();
+    visible("before", "after");
+    byId("after").remove();
+    await wait();
+    hidden("before");
+    const reused = byId("labeled");
+    reused.innerHTML = '<div data-testid="tweetText">A new adventure</div>';
+    main.insertAdjacentHTML("beforeend", '<section><article id="late"><span>PROMOTED</span></article></section>');
+    byId("meta").firstChild.data = "Ad";
+    await wait();
+    visible("labeled");
+    expect(reused.style.display === "grid" && reused.style.getPropertyPriority("display") === "important", "display was not restored");
+    hidden("dynamic","late");
+    byId("meta").firstChild.data = "2h";
+    byId("badge").firstChild.setAttribute("aria-label", "Verified");
+    byId("wrapper").removeAttribute("data-testid");
+    byId("single").firstElementChild.remove();
+    byId("paid").firstElementChild.setAttribute("data-testid", "unrelated");
+    byId("late").style.display = "block";
+    await wait();
+    visible("dynamic","badge","placement","single","paid");
+    hidden("late");
+    byId("badge").firstChild.setAttribute("title", "廣告");
+    byId("meta").setAttribute("data-testid","promotedIndicator");
+    byId("single").append(byId("paidReply"));
+    await wait();
+    hidden("badge","dynamic","paidReply");
+    visible("single","reply");
+    byId("meta").removeAttribute("data-testid");
+    byId("late").firstElementChild.textContent = "Yesterday";
+    await wait();
+    visible("late","dynamic");
+    if (/^https?:$/.test(location.protocol)) {
+      const original = location.href;
+      for (const path of ["/messages/1","/i/chat","/compose/post","/settings","/i/flow/login","/account/access"]) {
+        history.replaceState({}, "", path);
+        byId("meta").textContent = "Ad";
+        await wait();
+        visible("dynamic");
+      }
+      history.replaceState({}, "", original);
+      byId("meta").setAttribute("dir","auto");
+      await wait();
+      hidden("dynamic");
+    }
+    result.textContent = "PASS · " + count + " checks";
+    result.className = "pass";
+  } catch (error) {
+    result.textContent = "FAIL · " + error.message;
+    result.className = "fail";
+    throw error;
+  }
+})();
 </script>

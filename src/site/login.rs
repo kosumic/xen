@@ -1,46 +1,39 @@
-//! A first-party website session stays in Android WebView. Ordinary app
-//! storage records only whether to resume x.com or clear an unfinished login.
+//! Only WebView handles the first-party session. The app stores a choice of
+//! starting page, never an account identifier, password, URL or cookie.
 use nsh_core::storage::Storage;
-use tokio::sync::Mutex;
 use url::Url;
 
-use crate::http::{Error, Result};
+pub(super) type Result<T> = std::result::Result<T, &'static str>;
 
-const DIRTY: &str = "web-sign-in-open";
-// Earlier versions used three different markers for the same WebView jar.
-// New sessions remember which presentation the user picked.
-const NATIVE: &str = "render-home";
+const KEY: &str = "web-sign-in-open";
 const SITE: &str = "show-website";
-pub const URL: &str = "https://x.com/i/flow/login";
+const UNFINISHED: &str = "1";
+pub const LOGIN: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
-static TRANSITION: Mutex<()> = Mutex::const_new(());
 
 #[cfg(target_os = "android")]
-pub(crate) use super::android::page_status;
+pub(super) use super::android::page_status;
+#[cfg(all(not(target_os = "android"), test))]
+pub(super) use super::tests::page_status;
+#[cfg(all(not(target_os = "android"), not(test)))]
+pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
+    None
+}
 
-pub(crate) struct PageStatus {
+pub(super) struct PageStatus {
     pub progress: i32,
     pub page: Option<Page>,
     pub can_go_back: bool,
 }
 
-#[cfg(all(not(target_os = "android"), not(test)))]
-pub(crate) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
-    None
-}
-
-#[cfg(all(not(target_os = "android"), test))]
-pub(crate) use super::tests::page_status;
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Page {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Page {
     Home,
     Login,
     Other,
 }
 
-/// Classify the top-level location without keeping its URL or query string.
-pub(crate) fn page(url: &str) -> Option<Page> {
+pub(super) fn page(url: &str) -> Option<Page> {
     let url = Url::parse(url).ok().filter(|url| {
         url.scheme() == "https"
             && url.host_str() == Some("x.com")
@@ -48,74 +41,42 @@ pub(crate) fn page(url: &str) -> Option<Page> {
             && url.username().is_empty()
             && url.password().is_none()
     })?;
-    Some(match url.path() {
-        "/home" | "/home/" => Page::Home,
-        "/login" | "/i/flow/login" | "/i/flow/login/" => Page::Login,
+    Some(match url.path().trim_end_matches('/') {
+        "/home" => Page::Home,
+        "/login" | "/i/flow/login" => Page::Login,
         _ => Page::Other,
     })
 }
 
-pub fn saved() -> bool {
+fn save(value: &str) -> Result<()> {
+    Storage::set_item(KEY, value).map_err(|_| "Free up some storage to save the website session.")
+}
+
+pub(super) fn saved() -> bool {
+    // Retain the same WebView cookie jar across upgrades, including the old
+    // reader mode. Every signed-in launch now opens the website.
     matches!(
-        Storage::get_item(DIRTY).as_deref(),
-        Some(NATIVE | SITE | "resume-home" | "resume-site" | "website-only")
+        Storage::get_item(KEY).as_deref(),
+        Some(SITE | "render-home" | "resume-home" | "resume-site" | "website-only")
     )
 }
 
-pub fn prefer_native() -> bool {
-    Storage::get_item(DIRTY).as_deref() != Some(SITE)
-}
-
-fn mark(value: &str) -> Result<()> {
-    Storage::set_item(DIRTY, value).map_err(|_| Error::from("Free up some storage to sign in."))
-}
-
-pub fn remember(native: bool) -> Result<()> {
-    mark(if native { NATIVE } else { SITE })
-}
-
-pub fn forget() -> Result<()> {
-    mark("1")
-}
-
-pub async fn recover() -> Result<()> {
-    if Storage::get_item(DIRTY).is_some() && !saved() {
-        close().await?;
-    }
-    Ok(())
-}
-
-pub async fn open(resume: bool) -> Result<()> {
-    let _guard = TRANSITION.lock().await;
-    if !resume {
-        forget()?;
-    }
+pub(super) async fn open() -> Result<&'static str> {
     #[cfg(target_os = "android")]
-    {
-        super::android::secure(true).await?;
-        if !resume {
-            super::android::clear().await?;
-        }
+    super::android::secure().await?;
+    if saved() {
+        return Ok(HOME);
     }
-    Ok(())
+    save(UNFINISHED)?;
+    #[cfg(target_os = "android")]
+    super::android::clear().await?;
+    Ok(LOGIN)
 }
 
-pub async fn persist() -> Result<()> {
-    #[cfg(target_os = "android")]
-    super::android::flush().await?;
-    Ok(())
+pub(super) fn remember() -> Result<()> {
+    save(SITE)
 }
 
-pub async fn close() -> Result<()> {
-    let _guard = TRANSITION.lock().await;
-    #[cfg(target_os = "android")]
-    {
-        // Give the native mount a frame to dispose of the WebView first.
-        nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
-        let cleared = super::android::clear().await;
-        super::android::secure(false).await?;
-        cleared?;
-    }
-    Storage::remove_item(DIRTY);
-    Ok(())
+pub(super) fn forget() -> Result<()> {
+    save(UNFINISHED)
 }

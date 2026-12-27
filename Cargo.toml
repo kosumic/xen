@@ -1,6 +1,6 @@
 [package]
 name = "xen"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -8,26 +8,12 @@ publish = false
 [workspace]
 
 [dependencies]
-nsh-core = { version = "=0.11.1", features = ["svg"] }
+nsh-core = "=0.11.1"
 nsh-base = { version = "=0.11.1", default-features = false }
-nsh-extra = { version = "=0.11.1", features = ["share"] }
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-futures-lite = "2"
-getrandom = "0.4"
-regex = "1"
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
-sha2 = "0.11"
-tokio = { version = "1", default-features = false, features = ["sync"] }
-unicode-normalization = "0.1"
-unicode-segmentation = "1"
 url = "2"
-zeroize = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 nsh-platform-android = { version = "=0.11.1", default-features = false }
-nsh-secure-storage = "=0.4.1"
 
 [dev-dependencies]
 nsh-engine = { version = "=0.11.1", default-features = false }

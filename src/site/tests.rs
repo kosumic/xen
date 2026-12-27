@@ -237,7 +237,7 @@ fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), St
         (429, json!({})),
     ] {
         let (mut app, network, _) = sign_in(status, data, vec![])?;
-        app.wait_for("Couldn’t connect to X")?;
+        app.wait_for("Couldn’t finish sign-in")?;
         assert!(app.screen().id("label:Retry check").is_err());
         assert!(
             !app.screen()
@@ -248,6 +248,84 @@ fn no_account_is_created_from_a_challenge_or_malformed_viewer() -> Result<(), St
         app.press("Cancel")?;
         app.wait_for("Explore offline")?;
         assert_eq!(network.requests().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn sign_in_distinguishes_redirects_refusals_and_website_errors() -> Result<(), String> {
+    let mut redirect = response(302, "private redirect body");
+    redirect.headers = vec![(
+        "Location".into(),
+        "https://x.com/account/access?flow=private".into(),
+    )];
+    for (request, reply, count, step, reason) in [
+        (
+            HOME_PAGE,
+            redirect,
+            1,
+            "load your X home page",
+            "X redirected the request (HTTP 302)",
+        ),
+        (
+            HOME_PAGE,
+            response(403, "private home page"),
+            1,
+            "load your X home page",
+            "X refused this request (HTTP 403)",
+        ),
+        (
+            SCRIPT,
+            response(403, "private file response"),
+            2,
+            "public X website file",
+            "X refused this request (HTTP 403)",
+        ),
+        (
+            VIEWER,
+            response(403, r#"{"errors":[{"code":326,"message":"private"}]}"#),
+            3,
+            "confirm your profile",
+            "X refused this request (HTTP 403, X code 326)",
+        ),
+        (
+            VIEWER,
+            response(200, r#"{"errors":[{"code":326,"message":"private"}]}"#),
+            3,
+            "confirm your profile",
+            "X returned an error (HTTP 200, X code 326)",
+        ),
+        (
+            VIEWER,
+            response(
+                200,
+                r#"{"errors":[{"code":123456789,"message":"private"}]}"#,
+            ),
+            3,
+            "confirm your profile",
+            "X returned an error (HTTP 200)",
+        ),
+    ] {
+        let (mut app, network, storage) =
+            sign_in(200, viewer(), vec![(request.into(), reply.into())])?;
+        app.wait_for("Couldn’t finish sign-in")?;
+        let message = app.screen().texts().join(" ");
+        assert!(
+            message.contains(step) && message.contains(reason),
+            "{message}"
+        );
+        assert!(!message.contains("private") && !message.contains("123456789"));
+        assert!(!message.contains("Retry check"));
+        assert_eq!(message.contains("Check x.com"), request != SCRIPT);
+        assert!(app.screen().opened_urls().is_empty());
+        assert_eq!(network.requests().len(), count);
+        assert!(network.requests().iter().all(|r| !r.follow_redirects));
+        assert!(
+            !storage
+                .entries()
+                .values()
+                .any(|v| v.contains("local-only-grant"))
+        );
     }
     Ok(())
 }
@@ -348,7 +426,9 @@ fn a_broken_public_download_can_retry_without_leaking_credentials() -> Result<()
             .contains("private network diagnostics")
     );
     app.press("Retry check")?;
-    app.wait_for("X didn’t allow this request from Xen. Check for verification prompts on x.com.")?;
+    app.wait_for("Couldn’t finish sign-in")?;
+    let message = app.screen().texts().join(" ");
+    assert!(message.contains("confirm your profile") && message.contains("HTTP 403"));
     assert!(app.screen().id("label:Retry check").is_err());
     let requests = network.requests();
     let downloads: Vec<_> = requests
@@ -426,7 +506,8 @@ fn blocked_action_rolls_back_without_repeating_or_disclosing_response_text() -> 
     )?;
     app.wait_for("Quiet morning")?;
     app.press("label:Like")?;
-    app.wait_for("X didn’t allow this request from Xen. Check for verification prompts on x.com.")?;
+    app.wait_for("X returned an error (HTTP 200, X code 326).")?;
+    assert!(!app.screen().texts().join(" ").contains("secret-response"));
     app.wait_for("label:Like")?;
     assert!(app.screen().texts().contains(&"7"));
     assert_eq!(
@@ -622,7 +703,7 @@ fn an_unrecognized_website_or_external_script_never_gets_a_followup_request() ->
         r#"<script src="https://x.com/home"></script>"#,
     ] {
         let (mut app, network, _) = start(vec![route("GET https://x.com/home", 200, html)])?;
-        app.wait_for("Couldn’t connect to X")?;
+        app.wait_for("Couldn’t finish sign-in")?;
         assert_eq!(network.requests().len(), 1);
         assert!(app.screen().opened_urls().is_empty());
     }

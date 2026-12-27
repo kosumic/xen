@@ -14,8 +14,6 @@ use crate::{
 
 const ORIGIN: &str = "https://x.com";
 const AGENT: &str = concat!("Xen/", env!("CARGO_PKG_VERSION"), " (Android)");
-const DENIED: &str =
-    "X didn’t allow this request from Xen. Check for verification prompts on x.com.";
 const LIMITED: &str = "X rate limit reached. Try again later.";
 const INVALID: &str = "X returned a response Xen couldn’t read.";
 // NSH's Android client already times out a stalled connection/read. These
@@ -23,13 +21,31 @@ const INVALID: &str = "X returned a response Xen couldn’t read.";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const BUNDLE_TIMEOUT: Duration = Duration::from_secs(240);
 
+fn error_code(error: &Value) -> Option<u16> {
+    error["code"]
+        .as_u64()
+        .filter(|code| (1..=9999).contains(code))
+        .map(|code| code as u16)
+}
+
 fn status(response: &HttpResponse) -> Result<()> {
     match response.status() {
         200..=299 => Ok(()),
         401 => Err(Error::Expired),
         429 => Err(LIMITED.into()),
         404 | 422 => Err(operations::UNAVAILABLE.into()),
-        300..=399 | 402 | 403 => Err(DENIED.into()),
+        status @ (300..=399 | 402 | 403) => {
+            // A refusal may also carry an X error code. Ignore redirect
+            // destinations, free-form messages and large error documents.
+            let code = if matches!(status, 402 | 403) && response.body.len() <= 64 * 1024 {
+                serde_json::from_slice::<Value>(&response.body)
+                    .ok()
+                    .and_then(|data| error_code(&data["errors"][0]))
+            } else {
+                None
+            };
+            Err(Error::Website { status, code })
+        }
         408 => Err(Error::Timeout),
         500 | 502..=504 => Err(Error::Unavailable),
         _ => Err("X couldn’t complete that request. Try again later.".into()),
@@ -42,12 +58,15 @@ fn json_response(response: &HttpResponse) -> Result<Value> {
     status(response)?;
     let data: Value = serde_json::from_slice(&response.body).map_err(|_| Error::from(INVALID))?;
     if let Some(error) = data["errors"].as_array().and_then(|errors| errors.first()) {
-        return Err(match error["code"].as_u64() {
+        return Err(match error_code(error) {
             Some(88) => LIMITED.into(),
             Some(89 | 353) => Error::Expired,
             Some(144) => "This post is unavailable.".into(),
             Some(187) => "X reports this post was already sent.".into(),
-            _ => DENIED.into(),
+            code => Error::Website {
+                status: response.status(),
+                code,
+            },
         });
     }
     if !data.is_object() || !data["error"].is_null() {

@@ -286,7 +286,14 @@ fn web_failure(s: Store, message: String, retry_check: bool) -> View {
         .flex_1()
         .p_6()
         .gap_4()
-        .child(bold("Couldn’t connect to X", 24.))
+        .child(bold(
+            if retry_check {
+                "Couldn’t connect to X"
+            } else {
+                "Couldn’t finish sign-in"
+            },
+            24.,
+        ))
         .child(label(message, 16., MUTED).line_height(px(23.)))
         .child(retry_check.then(|| {
             label(

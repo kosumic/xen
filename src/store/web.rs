@@ -37,7 +37,19 @@ impl Verification {
         match error {
             Error::Timeout => format!("Timed out while {action}."),
             Error::Unavailable => format!("X was unavailable while {action}."),
-            _ => format!("Lost the connection while {action}."),
+            Error::Connection => format!("Lost the connection while {action}."),
+            Error::Website { .. } => match self {
+                Self::Home => format!(
+                    "Xen couldn’t load your X home page. {error} Check x.com for sign-in or verification prompts."
+                ),
+                Self::Download => {
+                    format!("A public X website file didn’t load. {error} Try again later.")
+                }
+                _ => format!(
+                    "Xen couldn’t confirm your profile. {error} Check x.com for verification prompts. Website sign-in alone may not grant Xen access."
+                ),
+            },
+            _ => error.to_string(),
         }
     }
 }
@@ -192,13 +204,17 @@ impl Store {
                         Err(e) => self.fail_web(e.to_string()),
                     }
                 }
-                Err(e @ (Error::Timeout | Error::Connection | Error::Unavailable)) => {
-                    if let WebState::Verifying(step) = self.web_state.get() {
-                        self.web_state
-                            .set(WebState::RetryCheck(step.interruption(&e)));
+                Err(e) => {
+                    let WebState::Verifying(step) = self.web_state.get() else {
+                        return;
+                    };
+                    let message = step.interruption(&e);
+                    if matches!(e, Error::Timeout | Error::Connection | Error::Unavailable) {
+                        self.web_state.set(WebState::RetryCheck(message));
+                    } else {
+                        self.fail_web(message);
                     }
                 }
-                Err(e) => self.fail_web(e.to_string()),
             }
         });
     }

@@ -14,6 +14,8 @@ pub enum Error {
     Timeout,
     Connection,
     Unavailable,
+    // Only bounded numeric diagnostics may leave the website transport.
+    Website { status: u16, code: Option<u16> },
     Message(String),
 }
 
@@ -31,6 +33,18 @@ impl std::fmt::Display for Error {
             Self::Timeout => "X took too long to respond. Try again.",
             Self::Connection => "Connection failed. Try again.",
             Self::Unavailable => "X couldn’t complete that request. Try again later.",
+            Self::Website { status, code } => {
+                let reason = match status {
+                    301 | 302 | 303 | 307 | 308 => "X redirected the request",
+                    403 => "X refused this request",
+                    _ => "X returned an error",
+                };
+                write!(f, "{reason} (HTTP {status}")?;
+                if let Some(code) = code {
+                    write!(f, ", X code {code}")?;
+                }
+                return f.write_str(").");
+            }
             Self::Message(s) => s,
         })
     }

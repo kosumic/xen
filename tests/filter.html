@@ -66,6 +66,10 @@
   <div data-testid="cellInnerDiv" id="trend"><div data-testid="trend"><span data-testid="promotedTrend"></span>Trend</div></div>
   <div data-testid="UserCell" id="account"><span>Promoted</span>Account</div>
   <div data-testid="UserCell" id="normalAccount"><div data-testid="User-Name"><span>Ad</span></div>Unpaid account</div>
+  <div role="menu">
+    <a href="/account/switch">Manage accounts</a>
+    <div role="menuitemradio" data-testid="UserCell" id="switchAccount"><span>Ad</span></div>
+  </div>
   <article id="dynamic"><span id="meta">26m</span>Ordinary post</article>
   <article id="plainDiv"><div>Ad</div>Promotion</article>
   <article id="aria" aria-label="Promoted">Promotion</article>
@@ -116,8 +120,18 @@
     // Android may run the WebView's page-finished hook after this script.
     for (let i = 0; i < 150 && byId("labeled").getClientRects().length; i++) await wait();
     await wait();
-    visible("organic","mention","quoted","thread","reply","dynamic","normalAccount");
+    visible("organic","mention","quoted","thread","reply","dynamic","normalAccount","switchAccount");
     hidden("labeled","placement","disclosed","single","paidReply","locale","badge","paid","trend","account");
+    // The same account row can be reused in the switcher after the menu mounts.
+    const chooser = document.createElement("section");
+    main.append(chooser);
+    chooser.append(byId("account"));
+    chooser.setAttribute("data-slot", "xds-menu-content");
+    await wait();
+    visible("account");
+    chooser.removeAttribute("data-slot");
+    await wait();
+    hidden("account");
     visible("dialog","articleBody");
     visible("inlineDialog","quotedPost","trendMention");
     hidden("inlineAd","paidText","china","sponsor","move");
@@ -181,7 +195,7 @@
     visible("late","dynamic");
     if (/^https?:$/.test(location.protocol)) {
       const original = location.href;
-      for (const path of ["/messages/1","/i/chat","/compose/post","/settings","/i/flow/login","/account/access","/i/premium_sign_up","/i/authorize"]) {
+      for (const path of ["/messages/1","/i/chat","/compose/post","/settings","/i/flow/login","/account/access","/account/switch","/i/jf/onboarding/web/login","/i/premium_sign_up","/i/authorize"]) {
         history.replaceState({}, "", path);
         byId("meta").textContent = "Ad";
         await wait();

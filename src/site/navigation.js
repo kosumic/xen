@@ -5,13 +5,14 @@ function fitMobileNavigation(css) {
   if (window[key]) return window[key].refresh();
 
   const phone = matchMedia("(max-width: 511.98px)");
-  const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
+  const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|jf\/onboarding\/web|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
   const outside = 'aside,article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
   const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
   const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
   const composeButton = 'button[data-compose-fab="true"],[data-testid="FloatingActionButtons_Tweet_Button"]';
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = 'nav,[role="navigation"],' + compose;
+  const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
   let nav, fab, path, style, pending = false, typing = false;
   let scroller, anchor = 0;
   const marks = [];
@@ -31,10 +32,13 @@ function fitMobileNavigation(css) {
       if (rect.height > 160 || (control === fab && rect.width > 144 &&
           node.querySelectorAll("a,button").length !== 1)) break;
       const position = getComputedStyle(node).position;
-      if (position === "absolute") layer = node;
-      if (position === "fixed" || position === "sticky") {
+      if (position === "absolute" || position === "fixed" || position === "sticky") {
+        // A fixed nav can sit in a second fixed strip with its own solid
+        // background. Include it only when it belongs entirely to the tabs.
+        if (control === nav && node !== nav &&
+            Array.from(node.querySelectorAll('button,a,input,[role="button"]')).some(el => !nav.contains(el))) break;
         layer = node;
-        break;
+        if (control !== nav && position !== "absolute") break;
       }
     }
     for (let node = control; ; node = node.parentElement) {
@@ -89,6 +93,48 @@ function fitMobileNavigation(css) {
     window.nsh?.postMessage(nav ? "xen:tabs" : "xen:no-tabs");
   }
 
+  // Some phone layouts end an independently scrolling timeline above the
+  // tabs. Let its content paint underneath while keeping room at the end
+  // for the last post. A document-scrolling feed already fills the screen.
+  let feed, awaitingFeed = false;
+  function fitFeed() {
+    const root = document.documentElement;
+    const homePage = root.hasAttribute("data-xen-home");
+    awaitingFeed = false;
+    if (feed && (!feed.isConnected || !homePage)) {
+      feed.removeAttribute("data-xen-fill");
+      feed.style.removeProperty("--xen-feed-top");
+      feed.style.removeProperty("--xen-feed-pad");
+      feed = null;
+    }
+    if (!homePage || typing) return;
+    if (feed) {
+      feed.style.setProperty("--xen-feed-top", Math.max(0, feed.getBoundingClientRect().top) + "px");
+      return;
+    }
+    const candidates = document.querySelectorAll(primary);
+    awaitingFeed = !candidates.length;
+    for (const el of candidates) {
+      if (el.closest(outside)) continue;
+      const rect = el.getBoundingClientRect();
+      const gap = innerHeight - rect.bottom;
+      if (rect.width < innerWidth * .9 || rect.height < innerHeight * .55 ||
+          rect.top < 0 || gap < 40 || gap > 110) continue;
+      const style = getComputedStyle(el);
+      if (!/^(auto|scroll)$/.test(style.overflowY)) continue;
+      if (!el.querySelector("article")) {
+        awaitingFeed = true;
+        continue;
+      }
+      el.style.setProperty("--xen-feed-top", rect.top + "px");
+      el.style.setProperty("--xen-feed-pad", (parseFloat(style.paddingBottom) + gap) + "px");
+      el.setAttribute("data-xen-fill", "");
+      feed = el;
+      awaitingFeed = false;
+      break;
+    }
+  }
+
   // The keyboard can resize the WebView one frame after focus changes.
   // Do not move an editor that is already in view.
   function revealEditor() {
@@ -110,6 +156,7 @@ function fitMobileNavigation(css) {
     const bar = active ? Array.from(document.querySelectorAll('nav,[role="navigation"]')).find(bottomBar) : undefined;
     const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
     root.toggleAttribute("data-xen-home", !!bar && /^\/home\/?$/.test(path));
+    fitFeed();
     if (nav === bar && fab === button && marks.every(([node,,parent]) => node.isConnected && node.parentElement === parent)) {
       if (nav && !style.isConnected) document.head.append(style);
       if (changed) show();
@@ -154,7 +201,7 @@ function fitMobileNavigation(css) {
       if (target !== document) {
         if (target.clientHeight < innerHeight * .55 || target.clientWidth < innerWidth * .75 ||
             target.closest(outside)) return;
-        if (!target.matches('main,[role="main"],[data-testid="primaryColumn"]') &&
+        if (!target.matches(primary) &&
             !target.querySelector('main,article')) return;
       }
       scroller = target;
@@ -181,7 +228,10 @@ function fitMobileNavigation(css) {
       if (typing === keyboard) return;
       typing = keyboard;
       if (typing) requestAnimationFrame(revealEditor);
-      else show();
+      else {
+        show();
+        schedule();
+      }
     }
   };
   document.addEventListener("scroll", scroll, {capture: true, passive: true});
@@ -197,10 +247,17 @@ function fitMobileNavigation(css) {
   // controls, or a new mobile navigation subtree (including late hydration).
   new MutationObserver(changes => {
     if (pending || !phone.matches) return;
-    if (path !== location.pathname || (nav && !nav.isConnected) || (fab && !fab.isConnected)) return schedule();
+    if (path !== location.pathname || (nav && !nav.isConnected) || (fab && !fab.isConnected) ||
+        (feed && !feed.isConnected)) return schedule();
     if (blocked.test(path)) return;
     for (const change of changes) {
       if (nav && nav.contains(change.target)) return schedule();
+      if (awaitingFeed) {
+        for (const added of change.addedNodes) {
+          if (added.nodeType === 1 && (added.matches(primary + ",article") ||
+              added.querySelector(primary + ",article"))) return schedule();
+        }
+      }
       if (nav && fab) {
         for (const removed of change.removedNodes) {
           if (removed.contains(nav) || removed.contains(fab) || removed === style) return schedule();

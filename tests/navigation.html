@@ -23,6 +23,8 @@
   article > div + div {flex:1; min-width:0}
   .media {aspect-ratio:16/9; border-radius:12px; background:linear-gradient(135deg,#314f70,#657f89 55%,#b5946e); margin-top:10px}
   .frame {position:fixed; bottom:0; width:100%; padding-bottom:22px; border-top:1px solid #888; background:var(--x-bg-primary); opacity:.31}
+  .frame::before, .backing {content:""; position:absolute; inset:0; pointer-events:none; background:var(--x-bg-primary)}
+  .frame nav > div, .frame a, .frame button {background:var(--x-bg-primary)}
   .frame nav {height:62px}
   .frame nav > * {position:relative; flex:1}
   .frame a, .frame button {height:62px; position:relative}
@@ -38,6 +40,7 @@
 <a href="/compose/post" id="inline" aria-label="Post a reply"
    style="position:absolute;bottom:90px;left:8px;width:62px;height:62px"><svg></svg></a>
 <div class="frame">
+  <div class="backing" aria-hidden="true"></div>
   <nav aria-label="Primary">
     <span aria-hidden="true" style="position:absolute"></span>
     <div><a href="/home" aria-label="Home" aria-current="page">
@@ -102,6 +105,25 @@
     if (!ok) throw Error(name);
     count++;
   }
+  // Paint the backgrounds between a post and its tab, as a stack. An
+  // opaque backing or link defeats an otherwise translucent outer bar.
+  function checkTint() {
+    const ctx = document.createElement("canvas").getContext("2d", {willReadFrequently:true});
+    const base = [getComputedStyle(bar), getComputedStyle(bar, "::before"), getComputedStyle(find(".backing"))];
+    for (const tab of nav.querySelectorAll("a,button")) {
+      ctx.clearRect(0, 0, 1, 1);
+      const layers = [...base, getComputedStyle(nav)];
+      if (tab.parentElement !== nav) layers.push(getComputedStyle(tab.parentElement));
+      layers.push(getComputedStyle(tab));
+      for (const layer of layers) {
+        if (layer.display === "none" || layer.visibility === "hidden") continue;
+        ctx.fillStyle = layer.backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+      const alpha = ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+      check(alpha > .33 && alpha < .67, "tab background should be translucent (" + alpha.toFixed(2) + ")");
+    }
+  }
   function shown() {
     const box = rect(nav.querySelector("a,button"));
     check(near(box.height, 56) && near(box.bottom, bottom()),
@@ -134,6 +156,7 @@
       for (let i=0; i<150 && rect(home()).width !== 24; i++) await frame();
       await settle(raised);
       shown();
+      checkTint();
       check(rect(find("aside nav")).height < 50, "sidebar changed");
       check(near(rect(find("#inline")).left, 8), "an inline compose link was moved");
       check(rect(find(".dot")).width === 8, "unread badge lost");
@@ -179,13 +202,30 @@
       shown();
       main.removeAttribute("style");
       if (canRoute) {
-        for (const path of ["/i/flow/login", "/compose/post", "/settings", "/i/chat"]) {
+        const top = rect(main).top;
+        const posts = Array.from(main.children);
+        main.replaceChildren();
+        main.style.cssText = "overflow:auto;height:calc(100vh - " + (top + 80) + "px)";
+        window.dispatchEvent(new Event("resize"));
+        await settle();
+        check(near(rect(main).bottom, innerHeight - 80), "an empty panel should keep its own height");
+        main.append(...posts);
+        await settle(() => near(rect(main).bottom, innerHeight));
+        check(near(rect(main).bottom, innerHeight), "the feed should continue behind the tabs");
+        main.scrollTop = main.scrollHeight;
+        await settle(lowered);
+        check(rect(main.lastElementChild).bottom <= innerHeight - 56, "the last post should clear the tabs");
+        main.scrollTop = 0;
+        await settle(raised);
+        for (const path of ["/i/flow/login", "/account/switch", "/i/jf/onboarding/web/login", "/compose/post", "/settings", "/i/chat"]) {
           go(path);
           result.textContent = "Checking " + path;
           await settle(() => rect(home()).width === 30);
           check(near(rect(home()).width, 30) && near(rect(fab).width, 62) && near(rect(bar).height, 85),
             "original layout on " + path + " (" + [rect(home()).width, rect(fab).width, rect(bar).height].join(", ") + ")");
         }
+        check(near(rect(main).bottom, innerHeight - 80), "leaving Home should restore the original viewport");
+        main.removeAttribute("style");
         go("/home");
       }
       const link = nav.querySelector("a");
@@ -219,6 +259,7 @@
       bar.append(holder);
       await settle(raised);
       shown();
+      checkTint();
       scrollTo(0, 220);
       await settle(lowered);
       hidden();

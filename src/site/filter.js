@@ -3,7 +3,7 @@ function filterTimeline() {
   const key = Symbol.for("dev.kosumi.xen.filter");
   if (window[key]) return window[key]();
 
-  const enabled = () => !/^\/(?:login|logout|signup|i\/(?:flow|chat|oauth2|authorize|premium_sign_up|verified-choose)|account|settings|messages|compose)(?:\/|$)/i.test(location.pathname);
+  const enabled = () => !/^\/(?:login|logout|signup|i\/(?:flow|jf\/onboarding\/web|chat|oauth2|authorize|premium_sign_up|verified-choose)|account|settings|messages|compose)(?:\/|$)/i.test(location.pathname);
   const cell = '[data-testid="cellInnerDiv"]';
   const post = 'article,[data-testid="tweet"]';
   const item = post + ',[data-testid="trend"],[data-testid="UserCell"]';
@@ -18,8 +18,8 @@ function filterTimeline() {
   const sales = [offer, signup].join(",");
   const scope = [cell, item, marker, sales].join(",");
   const content = '[data-testid="tweetText"]';
-  const protectedArea = 'form,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[contenteditable="true"]';
-  const keepOffer = [protectedArea, item, 'nav,[role="navigation"],[role="menu"]'].join(",");
+  const protectedArea = 'form,[role="dialog"],[role="alertdialog"],[role="menu"],[data-slot="xds-menu-content"],[aria-modal="true"],[contenteditable="true"]';
+  const keepOffer = [protectedArea, item, 'nav,[role="navigation"]'].join(",");
   const ignore = [
     content, '[data-testid="User-Name"]', '[data-testid="card.wrapper"]',
     '[data-testid="tweetPhoto"]', 'a', 'button', '[role="link"]',
@@ -179,7 +179,7 @@ function filterTimeline() {
   };
   new MutationObserver(refresh).observe(document, {
     subtree: true, childList: true, characterData: true,
-    attributeFilter: ["data-testid", "role", "aria-label", "title", "dir", "style", "aria-modal", "contenteditable", "href"]
+    attributeFilter: ["data-testid", "data-slot", "role", "aria-label", "title", "dir", "style", "aria-modal", "contenteditable", "href"]
   });
   refresh();
 }

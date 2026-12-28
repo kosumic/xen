@@ -193,6 +193,7 @@ async fn save(frame: Frame) {
 
 #[derive(Default)]
 pub(crate) struct Recorder {
+    session: u64,
     previous: Option<i32>,
     saved: Option<i32>,
     cooldown: u8,
@@ -228,6 +229,14 @@ impl Recorder {
         scroll: Option<i32>,
         reply: Stored<u64>,
     ) {
+        // A new account can start at exactly the same Home scroll offset.
+        let session = *SESSION.lock().unwrap();
+        if self.session != session {
+            self.session = session;
+            self.previous = None;
+            self.saved = None;
+            self.cooldown = 0;
+        }
         self.cooldown = self.cooldown.saturating_sub(1);
         let Some(y) = scroll else {
             self.previous = None;

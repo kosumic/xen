@@ -20,7 +20,9 @@ const PAGE_SCRIPT: &str = concat!(
     include_str!("navigation.css"),
     "`);\n",
     include_str!("video.js"),
-    "\nkeepInlineVideoPlaying(); })();"
+    "\nkeepInlineVideoPlaying();\n",
+    include_str!("accounts.js"),
+    "\nwatchAccountChanges(); })();"
 );
 const BACKGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x000000);
 const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
@@ -90,8 +92,10 @@ impl Browser {
             return true;
         }
         // Do not take the user back through a sign-in form from Home.
-        if !matches!(self.page.get(), Some(Page::Other | Page::Sensitive)) {
-            return false;
+        match self.page.get() {
+            Some(Page::Other | Page::Sensitive | Page::Accounts) => {}
+            Some(Page::Login) if login::saved() => {}
+            _ => return false,
         }
         if self.back_available.get() {
             self.view.go_back();
@@ -157,13 +161,16 @@ impl Browser {
             return;
         }
         self.back_available.replace(can_go_back);
-        if self.page.replace(Some(page)) == Some(page) {
+        let previous = self.page.replace(Some(page));
+        if previous == Some(page) {
             return;
         }
         match page {
-            Page::Home if !login::saved() => {
-                // Persist a new session once. Reopening an existing session
-                // doesn't need a preference write or a forced cookie flush.
+            Page::Home
+                if !login::saved() || matches!(previous, Some(Page::Accounts | Page::Login)) =>
+            {
+                // Flush after adding or switching accounts, including when
+                // Home was already the preferred start page.
                 if let Err(message) = login::remember() {
                     self.notify(message);
                 }
@@ -176,7 +183,7 @@ impl Browser {
                     })
                 });
             }
-            Page::Login if login::saved() => {
+            Page::Login if login::saved() && previous != Some(Page::Accounts) => {
                 if let Err(message) = login::forget() {
                     self.notify(message);
                 }
@@ -288,6 +295,11 @@ impl Browser {
                     preview.dismiss();
                     waiting.set(None);
                 }
+                if message == "xen:account-change" {
+                    preview.dismiss();
+                    #[cfg(target_os = "android")]
+                    android::preview::clear();
+                }
                 #[cfg(target_os = "android")]
                 if let Some(ticket) = message
                     .strip_prefix("xen:preview:")
@@ -371,8 +383,8 @@ impl Browser {
         self.owner.run(|| {
             spawn(async move {
                 let answer = nsh_base::alert_dialog()
-                    .title("Sign out of Xen?")
-                    .description("Remove the saved Home preview, x.com cookies and site data from Xen on this device. Other apps and browsers stay signed in.")
+                    .title("Sign out of all accounts in Xen?")
+                    .description("Xen will clear its cookies, site data and saved Home preview on this device. You’ll stay signed in to other apps and browsers.")
                     .cancel("cancel", "Cancel")
                     .destructive("clear", "Sign out")
                     .close_on_backdrop_press(true)
@@ -380,7 +392,7 @@ impl Browser {
                     .show()
                     .await;
                 if answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) {
-                    match login::forget() {
+                    match login::request_clear() {
                         Ok(()) => self.open(),
                         Err(message) => self.notify(message),
                     }

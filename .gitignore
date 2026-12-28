@@ -2,3 +2,9 @@
 /.nsh/
 /dist/
 /target/
+
+# Local credentials and Android signing keys
+/password
+/.aws/
+*.jks
+*.keystore

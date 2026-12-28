@@ -5,12 +5,13 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 ## Using Xen
 
 - The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. [The Android comparison](docs/android-reference.md) describes the differences from the official app.
+- To add another account, tap your profile photo at the top left, then **More (⋯) → Add an existing account**. To switch, long-press the photo and choose the other account. These are [X’s mobile web controls](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts). Their availability and appearance depend on X. All accounts in Xen share one website session.
 - On phones, Xen fits recognized bottom tabs into a translucent 56 dp row. The feed continues behind Android’s gesture handle. Scroll down to hide the tabs and back up to reveal them. The blue **+** stays available as you scroll. Both controls move out of the way while you type. Xen keeps X’s tap actions and unread badges. Other layouts can still use X’s original controls.
 - If a short swipe interrupts an inline video on a phone feed, Xen tries once to resume the same clip when it’s still mostly visible. Clips you paused before scrolling stay paused. The website can still stop playback, replace a video, or require a tap.
 - Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site and exits from Home.
 - After Android closes Xen, **Saved Home** can show your last eligible Home screen while the live page loads. It’s read-only. Choose **Show live** to dismiss it. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview disappears when X shows controls or leaves Home.
 - Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
-- If the site fails to load, reconnect and choose **Try again**. **Clear local session** on the error screen asks for confirmation before removing cookies and site storage from Xen. It leaves other apps and browsers signed in.
+- If the site fails to load, reconnect and choose **Try again**. **Clear local session** asks for confirmation before signing out **all accounts in Xen** and removing the preview, cookies and site storage. It leaves other apps and browsers signed in.
 
 ## Local ad filtering
 
@@ -22,11 +23,11 @@ Xen also hides recognized X Premium offers in the header and sidebar. It keeps c
 
 Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an optional encrypted preview. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
 
-The preview can contain visible posts and account details. Xen samples the WebView only at the exact Home URL after scrolling stops. It checks for a visible post and skips recognized forms, keyboards, dialogs and menus. Xen encrypts the image with AES-GCM using an Android Keystore key. Only the encrypted file goes into Xen’s private cache. Xen rejects images older than 24 hours on load and clears the preview when it detects sign-out or you clear the local session. Android can reclaim the cache at any time.
+The preview can contain visible posts and account details. Xen samples the WebView only at the exact Home URL after scrolling stops. It checks for a visible post and skips recognized forms, keyboards, dialogs and menus. Xen encrypts the image with AES-GCM using an Android Keystore key. Only the encrypted file goes into Xen’s private cache. Xen keeps one preview, rejects images older than 24 hours on load and discards it when it detects an account change, sign-out or local session reset. Android can reclaim the cache at any time.
 
 The preview can appear before X rechecks a previous session. Anyone who can open Xen on your unlocked device may see it. A website layout change or a prompt that appears without a route change can evade the checks. Clearing Xen’s cache in Android settings removes the saved image. A later Home visit can create another one.
 
-You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup, through sign-in redirects until Home opens, and on recognized verification and account settings pages.
+You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup, through sign-in redirects until Home opens, and on recognized account selection, verification and settings pages.
 
 Xen uses the page address to decide when to protect the screen. It checks for in-page navigation once a second while active. A prompt can appear in a capture before the next check or if the address stays the same.
 
@@ -61,6 +62,6 @@ Run `cargo test --locked` and `nsh check` in the development shell. The headless
 
 Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.
 
-Open [tests/navigation.html](tests/navigation.html) in a visible phone-sized viewport to check tab positions, tap targets, scroll behavior and dynamic layout changes. Append `#demo` to try scrolling by hand. For the Home and route checks, serve the test page, [navigation.js](src/site/navigation.js) and [navigation.css](src/site/navigation.css) over localhost with their relative paths intact. At widths of 512 CSS pixels or more the test checks that the original controls remain unchanged.
+Open [tests/navigation.html](tests/navigation.html) in a visible phone-sized viewport to check translucency across the tabs, tab positions, tap targets, scroll behavior and dynamic layout changes. Append `#demo` to try scrolling by hand. For the Home and route checks, serve the test page, [navigation.js](src/site/navigation.js) and [navigation.css](src/site/navigation.css) over localhost with their relative paths intact. At widths of 512 CSS pixels or more the test checks that the original controls remain unchanged.
 
 Open [tests/video.html](tests/video.html) in a visible, touch-enabled Chromium viewport under 512 CSS pixels wide. It generates moving frames locally and checks playback after swipes, pause taps, player changes and interruptions. It needs no camera, media files or X session.

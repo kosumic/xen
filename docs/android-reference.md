@@ -62,6 +62,18 @@ The keyboard test used a field low in the feed. The tabs and compose button hid 
 
 A plain local clip kept playing in 0.6.3. To exercise the reported symptom, the test feed deliberately paused the clip on a scroll. It stayed paused in 0.6.3 and resumed from the same playback time in 0.6.4. Swiping below the video and across it both worked. Manually paused clips and clips scrolled offscreen stayed paused. This test does not identify the cause on a live X timeline.
 
+### Xen 0.6.5
+
+A translucent outer bar can still look solid if a second background covers the feed or if a scrolling panel ends above the tabs. Xen now clears the extra backgrounds on recognized phone controls and applies a single 52% tint with a 7 px blur. On Home, a full-width scrolling panel that ends just above the controls can extend behind them. Extra space at the end lets the last post scroll fully into view.
+
+The Android 16 emulator rendered the same three color bands under the tabs in both builds. On the simple layout, 0.6.4 retained about 28% of the original color. With a solid backing layer, every sample in the tab row was black. In 0.6.5, samples across the row retained about 48% in both layouts, including behind the gesture area away from the handle. A local video stayed visible through the bar. At 960 × 2142 with a 54 px gesture inset, the divider remained at y = 1962 and Home was centered near (89, 2026). These figures come from test pages. The tint is a visual choice, and the live X layout can vary.
+
+### Switching accounts
+
+Xen uses [X’s mobile web account menu](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts) in the existing WebView. Opening sign-in no longer requests a cookie reset. Only a confirmed **Clear local session** tells Xen to clear all accounts. The page can signal that a switch is starting without sending any account details to Rust. Xen discards the cached Home image and skips previously displayed post elements while the new feed loads.
+
+On the emulator, a local site simulated two sessions. In 0.6.4, closing the app partway through adding a second account could erase the first session on restart. In 0.6.5, the original session survived interruption and both survived a restart after the addition finished. Switching in place at the same scroll position cleared the first preview. Only the new feed appeared in Saved Home after a restart. Confirming local sign-out cleared both sessions and the image. This test used no live X accounts.
+
 ## Startup and privacy
 
 Android’s [page-finished callback](https://developer.android.com/reference/android/webkit/WebViewClient#onPageFinished(android.webkit.WebView,%20java.lang.String)) can arrive before an interactive screen is visible. On two public sign-in loads, the document finished in about 1–2 seconds and the choices appeared after about 9 seconds. These observations describe an emulator running the public sign-in page. They do not predict a signed-in phone’s load time.

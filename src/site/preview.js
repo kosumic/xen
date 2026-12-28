@@ -15,9 +15,12 @@
     'input:not([type="hidden"])', 'textarea', 'select', 'form', '[contenteditable="true"]',
     'iframe', 'dialog', '[role="dialog"]', '[role="alertdialog"]', '[role="menu"]',
     '[aria-modal="true"]', '[data-testid="sheetDialog"]', '[data-testid="Drawer-Header"]',
-    '[data-testid="toast"]', '[data-testid="DMDrawer"]', '[data-testid="accountSwitcher"]'
+    '[data-testid="toast"]', '[data-testid="DMDrawer"]', '[data-testid="accountSwitcher" i]',
+    '[data-slot="xds-menu-content"]'
   ].join(","))) return;
+  const previous = window[Symbol.for("dev.kosumi.xen.previousFeed")];
+  const posts = Array.from(document.querySelectorAll('article[data-testid="tweet"]')).filter(visible);
   if (!document.querySelector('a[href="/home"],[role="tab"]') ||
-      !any('article[data-testid="tweet"]')) return;
+      !posts.length || posts.some(post => previous?.has(post))) return;
   window.nsh.postMessage("xen:preview:__TICKET__");
 })();

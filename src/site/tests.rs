@@ -124,6 +124,8 @@ fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(
     for url in [
         login::LOGIN,
         "https://x.com/account/access",
+        "https://x.com/account/switch",
+        "https://x.com/i/jf/onboarding/web/login",
         "https://x.com/i/chat",
         "https://x.com/settings",
     ] {
@@ -223,6 +225,9 @@ fn screenshots_follow_the_visible_page_even_without_a_document_reload() -> Resul
         (login::HOME, false),
         ("https://x.com/lee/status/42", false),
         ("https://x.com/account/access?next=/home", true),
+        ("https://x.com/account/switch", true),
+        ("https://x.com/i/jf/onboarding/web", true),
+        ("https://x.com/i/jf/onboarding/web/login", true),
         ("https://x.com/search?q=login", false),
         ("https://x.com/i/flow/two_factor_authentication", true),
         ("https://x.com/settings/password", true),
@@ -339,6 +344,37 @@ fn saved_website_and_reader_sessions_remain_signed_in_on_upgrade() -> Result<(),
         assert!(!protected());
         assert_eq!(app.screen().count("id:x.com")?, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn adding_an_account_preserves_home_and_secures_the_chooser_and_login() -> Result<(), String> {
+    let storage = MemoryStorage::new([]);
+    let (mut app, network) = start(storage.clone())?;
+    navigate(&mut app, login::HOME)?;
+    let saved = storage.entries();
+    let website = app.screen().id("id:x.com")?;
+    for page in [
+        "https://x.com/account/switch",
+        "https://x.com/i/jf/onboarding/web/login",
+        "https://x.com/i/flow/login?redirect_after_login=%2Fhome",
+    ] {
+        navigate(&mut app, page)?;
+        assert!(protected());
+        assert_eq!(app.screen().id("id:x.com")?, website);
+        assert_eq!(storage.entries(), saved);
+    }
+    assert!(network.requests().is_empty());
+    drop(app);
+
+    // An interrupted account addition must still resume the existing session.
+    let (mut app, _) = start(storage.clone())?;
+    assert_eq!(storage.entries(), saved);
+    assert!(!app.screen().shows("Show live"));
+    navigate(&mut app, login::HOME)?;
+    controls_appear(&mut app)?;
+    assert!(!protected());
+    assert!(app.screen().texts().is_empty());
     Ok(())
 }
 

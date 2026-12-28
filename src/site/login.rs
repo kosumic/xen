@@ -8,6 +8,7 @@ pub(super) type Result<T> = std::result::Result<T, &'static str>;
 const KEY: &str = "web-sign-in-open";
 const SITE: &str = "show-website";
 const UNFINISHED: &str = "1";
+const CLEAR_ALL: &str = "clear-all-accounts";
 pub const LOGIN: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 
@@ -36,13 +37,14 @@ pub(super) struct PageStatus {
 pub(super) enum Page {
     Home,
     Login,
+    Accounts,
     Sensitive,
     Other,
 }
 
 impl Page {
     pub fn protected(self) -> bool {
-        matches!(self, Self::Login | Self::Sensitive)
+        matches!(self, Self::Login | Self::Accounts | Self::Sensitive)
     }
 }
 
@@ -57,6 +59,8 @@ pub(super) fn page(url: &str) -> Option<Page> {
     Some(match url.path().trim_end_matches('/') {
         "/home" => Page::Home,
         "/login" | "/i/flow/login" => Page::Login,
+        "/account/switch" | "/i/jf/onboarding/web" => Page::Accounts,
+        path if path.starts_with("/i/jf/onboarding/web/") => Page::Accounts,
         path => {
             // Verification and settings can open while signed in. Protect
             // those paths without clearing the start-page preference.
@@ -90,10 +94,21 @@ pub(super) async fn open() -> Result<&'static str> {
     if saved() {
         return Ok(HOME);
     }
-    forget()?;
+    // X can open the login form while other accounts are still signed in.
+    // Only an explicit local reset may erase the shared website session.
+    // Keep the reset pending across a failed clear or a process restart.
     #[cfg(target_os = "android")]
-    super::android::clear().await?;
+    if Storage::get_item(KEY).as_deref() == Some(CLEAR_ALL) {
+        super::android::clear().await?;
+    }
+    forget()?;
     Ok(LOGIN)
+}
+
+pub(super) fn request_clear() -> Result<()> {
+    #[cfg(target_os = "android")]
+    super::android::preview::clear();
+    save(CLEAR_ALL)
 }
 
 pub(super) fn remember() -> Result<()> {

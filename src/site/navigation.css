@@ -16,6 +16,11 @@
 @media (prefers-reduced-motion: reduce) {
   :root[data-xen-nav] { --xen-time: 0ms }
 }
+:root[data-xen-home]:not([data-xen-keyboard]) [data-xen-fill] {
+  box-sizing: border-box !important;
+  min-height: calc(100vh - var(--xen-feed-top)) !important;
+  padding-bottom: var(--xen-feed-pad) !important;
+}
 
 /* The bar and compose control may live inside independent fading wrappers.
    Only their outermost dedicated layers move. */
@@ -39,6 +44,18 @@
   background: transparent !important;
   box-shadow: none !important;
 }
+/* X can paint another full-width surface on a wrapper, an empty backing
+   layer or the tab slots themselves. Keep a single tint behind the icons.
+   Nested unread dots, counts and the compose button keep their own colors. */
+:is([data-xen-bar],[data-xen-pair])::before,
+:is([data-xen-bar],[data-xen-pair])::after,
+:is([data-xen-bar],[data-xen-pair]) > :is(div,span):is(:empty,[aria-hidden="true"]):not([data-xen-pin]),
+[data-xen-tabs] > :is(div,a,button),
+[data-xen-tabs] > div > :is(a,button) {
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
 [data-xen-pair] {
   inset: auto 0 0 !important;
   pointer-events: none !important;
@@ -48,6 +65,9 @@
 [data-xen-bar]:not([data-xen-pin]), [data-xen-compose]:not([data-xen-pin]) {
   position: relative !important;
   inset: auto !important;
+}
+[data-xen-bar]:not([data-xen-pin]), [data-xen-pair] {
+  backdrop-filter: none !important;
 }
 [data-xen-pin] {
   position: fixed !important;
@@ -59,19 +79,19 @@
   height: calc(var(--xen-bar) + var(--xen-inset)) !important;
   padding-bottom: var(--xen-inset) !important;
   transition-property: transform, opacity !important;
-  background: rgb(17 20 22 / 82%) !important;
+  background: rgb(0 0 0 / 52%) !important;
+  backdrop-filter: blur(7px) !important;
   box-shadow: 0 -0.5px var(--x-border-divider, #80808055) !important;
   overflow: hidden !important;
 }
 @media (prefers-color-scheme: light) {
   [data-xen-bar][data-xen-pin] {
-    background: rgb(255 255 255 / 82%) !important;
+    background: rgb(255 255 255 / 52%) !important;
   }
 }
 @supports (color: color-mix(in srgb, black, white)) {
   [data-xen-bar][data-xen-pin] {
-    background: color-mix(in srgb, var(--xen-surface) 72%, transparent) !important;
-    backdrop-filter: blur(16px) !important;
+    background: color-mix(in srgb, var(--xen-surface) 52%, transparent) !important;
   }
 }
 :root[data-xen-nav="hidden"] [data-xen-bar][data-xen-pin] {
@@ -111,6 +131,7 @@
 [data-xen-tabs] :is(a,button) svg {
   width: 24px !important;
   height: 24px !important;
+  filter: drop-shadow(0 1px 1px var(--xen-surface)) !important;
 }
 [data-xen-compose] {
   width: var(--xen-bar) !important;

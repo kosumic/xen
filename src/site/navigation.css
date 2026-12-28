@@ -22,9 +22,26 @@
   padding-bottom: var(--xen-feed-pad) !important;
 }
 
-/* The bar and compose control may live inside independent fading wrappers.
-   Only their outermost dedicated layers move. */
-[data-xen-bar], [data-xen-compose], [data-xen-pair] {
+/* Keep the Home timeline selector on the top edge, even if the site
+   translates its header while the bottom controls are being replaced. */
+:root[data-xen-home] :is(
+  header,[data-page-header],[data-testid="TopNavBar" i],[role="banner"]
+):has([role="tablist"],[data-pinned-timeline]):not(article *,[role="dialog"] *,aside *,:has([data-xen-tabs])) {
+  top: 0 !important;
+  bottom: auto !important;
+  translate: none !important;
+  transform: var(--xen-header-move, none) !important;
+  transition: transform var(--xen-time) ease-out !important;
+}
+:root[data-xen-home][data-xen-nav="hidden"] { --xen-header-move: translateY(-100%) }
+:root[data-xen-home] [data-xen-wrap] :is(header,[data-page-header],[data-testid="TopNavBar" i],[role="banner"]):has([role="tablist"],[data-pinned-timeline]) {
+  position: fixed !important;
+  inset-inline: 0 !important;
+}
+
+/* An animated or blurred ancestor would become the containing block for
+   fixed siblings. Only the actual controls move or paint a background. */
+[data-xen-tabs], [data-xen-plus], [data-xen-wrap] {
   box-sizing: border-box !important;
   height: var(--xen-bar) !important;
   min-height: 0 !important;
@@ -36,7 +53,7 @@
   transform: none !important;
   transition: none !important;
 }
-[data-xen-bar], [data-xen-pair] {
+[data-xen-tabs], [data-xen-wrap] {
   width: 100% !important;
   max-width: none !important;
   border: 0 !important;
@@ -47,35 +64,33 @@
 /* X can paint another full-width surface on a wrapper, an empty backing
    layer or the tab slots themselves. Keep a single tint behind the icons.
    Nested unread dots, counts and the compose button keep their own colors. */
-:is([data-xen-bar],[data-xen-pair])::before,
-:is([data-xen-bar],[data-xen-pair])::after,
-:is([data-xen-bar],[data-xen-pair]) > :is(div,span):is(:empty,[aria-hidden="true"]):not([data-xen-pin]),
+:is([data-xen-tabs],[data-xen-wrap])::before,
+:is([data-xen-tabs],[data-xen-wrap])::after,
+:is([data-xen-tabs],[data-xen-wrap]) > :is(div,span):is(:empty,[aria-hidden="true"]),
 [data-xen-tabs] > :is(div,a,button),
 [data-xen-tabs] > div > :is(a,button) {
   background: transparent !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
 }
-[data-xen-pair] {
+[data-xen-wrap] {
+  position: fixed !important;
   inset: auto 0 0 !important;
-  pointer-events: none !important;
+  height: 0 !important;
   overflow: visible !important;
-}
-[data-xen-pair] [data-xen-pin] { pointer-events: auto !important }
-[data-xen-bar]:not([data-xen-pin]), [data-xen-compose]:not([data-xen-pin]) {
-  position: relative !important;
-  inset: auto !important;
-}
-[data-xen-bar]:not([data-xen-pin]), [data-xen-pair] {
+  contain: none !important;
+  will-change: auto !important;
+  filter: none !important;
   backdrop-filter: none !important;
 }
-[data-xen-pin] {
+[data-xen-tabs], [data-xen-plus] {
   position: fixed !important;
   inset: auto 0 var(--xen-edge) 0 !important;
+  pointer-events: auto !important;
   transform: translateY(var(--xen-move)) !important;
   transition: transform var(--xen-time) ease-out !important;
 }
-[data-xen-bar][data-xen-pin] {
+[data-xen-tabs] {
   height: calc(var(--xen-bar) + var(--xen-inset)) !important;
   padding-bottom: var(--xen-inset) !important;
   transition-property: transform, opacity !important;
@@ -85,20 +100,20 @@
   overflow: hidden !important;
 }
 @media (prefers-color-scheme: light) {
-  [data-xen-bar][data-xen-pin] {
+  [data-xen-tabs] {
     background: rgb(255 255 255 / 52%) !important;
   }
 }
 @supports (color: color-mix(in srgb, black, white)) {
-  [data-xen-bar][data-xen-pin] {
+  [data-xen-tabs] {
     background: color-mix(in srgb, var(--xen-surface) 52%, transparent) !important;
   }
 }
-:root[data-xen-nav="hidden"] [data-xen-bar][data-xen-pin] {
+:root[data-xen-nav="hidden"] [data-xen-tabs] {
   opacity: 0 !important;
   pointer-events: none !important;
 }
-:root[data-xen-keyboard] [data-xen-pin] {
+:root[data-xen-keyboard] :is([data-xen-tabs],[data-xen-plus]) {
   visibility: hidden !important;
   pointer-events: none !important;
 }
@@ -133,18 +148,13 @@
   height: 24px !important;
   filter: drop-shadow(0 1px 1px var(--xen-surface)) !important;
 }
-[data-xen-compose] {
+[data-xen-plus] {
   width: var(--xen-bar) !important;
   min-width: 0 !important;
   border-radius: 50% !important;
-}
-[data-xen-compose][data-xen-pin] {
   inset: auto !important;
   inset-inline-end: 16px !important;
   bottom: calc(var(--xen-edge) + var(--xen-inset) + var(--xen-bar) + 16px) !important;
-}
-[data-xen-plus] {
-  position: relative;
   background: #1d9bf0 !important;
   box-shadow: none !important;
 }

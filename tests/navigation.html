@@ -227,6 +227,52 @@
         check(near(rect(main).bottom, innerHeight - 80), "leaving Home should restore the original viewport");
         main.removeAttribute("style");
         go("/home");
+        await settle(raised);
+
+        // A small fixed layer starts with just the bottom strip. The Home
+        // header can mount inside it later without replacing any tab.
+        const layer = document.createElement("div");
+        layer.style.cssText = "position:fixed;inset:auto 0 0;height:52px;z-index:12";
+        document.body.append(layer);
+        layer.append(bar);
+        await settle(raised);
+        const header = document.createElement("header");
+        header.setAttribute("data-page-header", "");
+        header.style.cssText = "position:fixed;inset:0 0 auto;z-index:20;background:#222";
+        header.innerHTML = '<button aria-label="Profile">Me</button><div role="tablist"><button role="tab" data-pinned-timeline>For you</button></div>';
+        const profile = header.querySelector("button");
+        const atTop = () => near(rect(header).top, 0) && tapped(profile);
+        scrollTo(0, 9);
+        layer.append(header);
+        await settle(atTop);
+        check(atTop(), "profile should stay at the top when the header joins the tab wrapper");
+        check(raised() && tapped(nav.querySelector("a")), "header obscured the Home tab");
+        layer.style.transform = "translateZ(0)";
+        layer.style.backdropFilter = "blur(4px)";
+        await settle();
+        check(atTop() && tapped(nav.querySelector("a")), "an animated parent moved the header over Home");
+        scrollTo(0, 120);
+        await settle(lowered);
+        hidden();
+        check(rect(header).bottom <= 1, "timeline selector should leave through the top on scroll");
+        // Move both controls mid-scroll and then reverse direction. The
+        // page may also have left a stale translation on the header.
+        document.body.append(header, bar);
+        layer.remove();
+        header.style.transform = "translateY(calc(100vh - 80px))";
+        await settle();
+        check(lowered() && rect(header).bottom <= 1, "remounting controls brought them back mid-scroll");
+        scrollTo(0, 70);
+        await settle(() => raised() && atTop());
+        check(atTop() && tapped(nav.querySelector("a")), "reversing scroll should restore both controls to their own edges");
+        layer.append(header, bar, holder);
+        document.body.append(layer);
+        await settle(() => raised() && atTop());
+        check(atTop() && tapped(nav.querySelector("a")) && tapped(fab), "a shared animated layer blocked a control");
+        document.body.append(bar, holder);
+        scrollTo(0, 0);
+        layer.remove();
+        await settle(raised);
       }
       const link = nav.querySelector("a");
       const replacement = document.createElement("button");

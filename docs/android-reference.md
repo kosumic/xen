@@ -58,7 +58,7 @@ The tab background uses a 72% tint and a 16 px blur on WebViews that support the
 
 The keyboard test used a field low in the feed. The tabs and compose button hid while the keyboard was open, and the field scrolled just enough to stay visible. The Saved Home preview also fills the gesture area. Its bottom 248 px remained unchanged as the progress line and reload button appeared.
 
-[Inline video recovery](../src/site/video.js) watches a single vertical swipe for up to two seconds. It remembers a playing video locally in the page. After scrolling settles, the same player, source and route must still be present, with at least 60% of the video’s display area visible, capped at the viewport height for tall videos. A tap, another player taking over or leaving the page cancels recovery. Xen calls [play()](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play) at most once and leaves the sound settings alone.
+In 0.6.4, [inline video recovery](../src/site/video.js) watched a single vertical swipe for up to two seconds and checked playback once after the swipe ended. It required the same player, source and route, with at least 60% of the video’s display area visible, capped at the viewport height for tall videos.
 
 A plain local clip kept playing in 0.6.3. To exercise the reported symptom, the test feed deliberately paused the clip on a scroll. It stayed paused in 0.6.3 and resumed from the same playback time in 0.6.4. Swiping below the video and across it both worked. Manually paused clips and clips scrolled offscreen stayed paused. This test does not identify the cause on a live X timeline.
 
@@ -67,6 +67,16 @@ A plain local clip kept playing in 0.6.3. To exercise the reported symptom, the 
 A translucent outer bar can still look solid if a second background covers the feed or if a scrolling panel ends above the tabs. Xen now clears the extra backgrounds on recognized phone controls and applies a single 52% tint with a 7 px blur. On Home, a full-width scrolling panel that ends just above the controls can extend behind them. Extra space at the end lets the last post scroll fully into view.
 
 The Android 16 emulator rendered the same three color bands under the tabs in both builds. On the simple layout, 0.6.4 retained about 28% of the original color. With a solid backing layer, every sample in the tab row was black. In 0.6.5, samples across the row retained about 48% in both layouts, including behind the gesture area away from the handle. A local video stayed visible through the bar. At 960 × 2142 with a 54 px gesture inset, the divider remained at y = 1962 and Home was centered near (89, 2026). These figures come from test pages. The tint is a visual choice, and the live X layout can vary.
+
+### Xen 0.6.6
+
+On a local Home page in Android 16, moving the header into the bottom controls’ container during a 9 px scroll reproduced the overlap in 0.6.5. The container’s transform and blur made it the positioning reference for the fixed header. Both the header and the tabs started at 803 CSS px, about y = 1962 on the test screen.
+
+Xen now moves the tab strip and compose button independently and applies the tint and blur to the strip. Recognized shared containers stay free of transforms and blur. The header leaves through the top edge and returns there when scrolling reverses. The [navigation checks](../tests/navigation.html) exercise a header added during scrolling, a shared animated container and taps on the restored controls.
+
+The [video checks](../tests/video.html) use a moving clip and a separate layer of player controls inside the same post. A vertical swipe must actually scroll the feed. Xen listens for a pause during the swipe and for up to 1.2 seconds after scrolling settles. A gentle drag allows one early [play()](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play) call if the original clip is still mostly visible. If playback resumes and further scrolling interrupts it again, Xen can try once more at rest. A tap, a different player, a changed source, a rejected playback request or leaving the feed cancels recovery. Xen leaves the playback time and sound settings alone.
+
+In the emulator, a separate controls layer and a pause 780 ms after scrolling each left the clip stopped in 0.6.5. The clip resumed in 0.6.6 in both cases. These tests use generated posts and media. X can change its page structure or decline playback on a live timeline.
 
 ### Switching accounts
 

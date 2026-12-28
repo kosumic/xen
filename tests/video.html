@@ -49,10 +49,10 @@
   const touch = (type, x, y) => {
     const point = new Touch({identifier: 1, target: clip, clientX: x, clientY: y});
     clip.dispatchEvent(new TouchEvent(type, {
-      bubbles: true, touches: type === "touchstart" ? [point] : [], changedTouches: [point]
+      bubbles: true, touches: type === "touchend" ? [] : [point], changedTouches: [point]
     }));
   };
-  async function swipe({ distance = 48, horizontal = false, pause = true, after } = {}) {
+  async function swipe({ distance = 48, horizontal = false, pause = true, after, delay = 600 } = {}) {
     scrollTo(0, 0);
     await frame();
     await frame();
@@ -63,7 +63,7 @@
     await frame();
     touch("touchend", horizontal ? 200 : 100, horizontal ? 290 : 245);
     after?.();
-    await wait(600);
+    await wait(delay);
   }
   try {
     if (typeof fitMobileNavigation === "function") {
@@ -131,6 +131,73 @@
     await clip.play();
     await swipe({after: () => clip.addEventListener("play", () => clip.pause(), {once: true})});
     check(clip.paused, "kept retrying after the player paused again");
+
+    // The actual controls can be a separate hit surface above the video.
+    const container = document.createElement("div");
+    container.style.position = "relative";
+    container.innerHTML = '<div data-testid="videoPlayer"></div><div data-slot="xds-context-menu-trigger" style="position:absolute;inset:0"></div>';
+    clip.replaceWith(container);
+    container.firstElementChild.append(clip);
+    await clip.play();
+    await swipe();
+    check(!clip.paused, "a separate layer of controls prevented the visible clip from resuming");
+    await swipe({pause: false, after: () => setTimeout(() => clip.pause(), 780), delay: 1150});
+    check(!clip.paused, "missed a delayed player pause after finger lift");
+    await swipe({after: () => {
+      touch("touchstart", 100, 280);
+      scrollTo(0, 72);
+      touch("touchend", 100, 256);
+    }});
+    check(!clip.paused, "back-to-back short swipes lost a playing clip");
+    touch("touchstart", 100, 280);
+    touch("touchmove", 100, 260);
+    scrollTo(0, 92);
+    clip.pause();
+    await wait(350);
+    check(!clip.paused, "holding a finger still after dragging left the video frozen");
+    touch("touchend", 100, 260);
+    async function slowDrag(pauseAgain = false) {
+      scrollTo(0, 0);
+      await frame();
+      await frame();
+      touch("touchstart", 100, 280);
+      const start = clip.currentTime;
+      for (let dy = 4; dy <= 56; dy += 4) {
+        touch("touchmove", 100, 280 - dy);
+        scrollTo(0, dy);
+        if (dy === 8 || pauseAgain) clip.pause();
+        await wait(40);
+      }
+      const advanced = !clip.paused && clip.currentTime > start;
+      touch("touchend", 100, 224);
+      await wait(350);
+      return advanced;
+    }
+    check(await slowDrag(), "a gentle continuous drag froze the video until release");
+    const before = plays;
+    await slowDrag(true);
+    check(!clip.paused && plays - before <= 2, "repeated scroll pauses should recover without fighting the player");
+    const rejected = plays;
+    clip.addEventListener("play", () => clip.pause(), {once: true});
+    await slowDrag();
+    check(clip.paused && plays === rejected + 1, "retried a rejected play during a drag");
+    await clip.play();
+    await swipe({after: () => {
+      touch("touchstart", 100, 280);
+      touch("touchend", 100, 280);
+      button.click();
+    }});
+    check(clip.paused, "a second touch to pause was mistaken for a swipe");
+    await clip.play();
+    await swipe({pause: false, after: () => {
+      setTimeout(() => button.click(), 730);
+    }, delay: 1100});
+    check(clip.paused, "explicit pause was undone while waiting for a late interruption");
+    await clip.play();
+    await swipe({pause: false, delay: 1500});
+    clip.pause();
+    await wait(300);
+    check(clip.paused, "restarted playback long after scrolling stopped");
     result.textContent = "PASS · " + count + " playback checks";
     result.style.background = "#006841";
   } catch (error) {

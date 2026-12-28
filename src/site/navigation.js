@@ -7,11 +7,15 @@ function fitMobileNavigation(css) {
   const phone = matchMedia("(max-width: 511.98px)");
   const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|jf\/onboarding\/web|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
   const outside = 'aside,article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
+  const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
+  const timelines = '[role="tablist"],[data-pinned-timeline]';
+  const header = pageHeader + ',' + timelines;
+  const navigation = 'nav,[role="navigation"]';
   const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
   const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
   const composeButton = 'button[data-compose-fab="true"],[data-testid="FloatingActionButtons_Tweet_Button"]';
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
-  const controls = 'nav,[role="navigation"],' + compose;
+  const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
   let nav, fab, path, style, pending = false, typing = false;
   let scroller, anchor = 0;
@@ -22,37 +26,42 @@ function fitMobileNavigation(css) {
     marks.push([node, name, node.parentElement]);
   }
 
-  // Mobile X can animate a fixed wrapper around the control. Leave shared
-  // overlays alone and pin just the small, dedicated branch to the viewport.
-  function pin(control, name, sibling) {
+  function controlsOnly(node) {
+    if (node.querySelector(primary + ',article,dialog,aside,form,[role="dialog"],[role="menu"]')) return false;
+    // A fixed Home header can be mounted next to both bottom controls.
+    // Keep the shared parent free of transforms even after it arrives.
+    const top = document.documentElement.hasAttribute("data-xen-home") && node.querySelector(pageHeader);
+    const masthead = top && top.querySelector(timelines) ? top : null;
+    return Array.from(node.querySelectorAll(header + ',button,a,input,[role="button"]'))
+      .every(el => nav.contains(el) || fab?.contains(el) || masthead?.contains(el));
+  }
+
+  // Only the actual tab strip and button get transforms and blur. Either
+  // effect on a wrapper would anchor any fixed header added later to the
+  // bottom of the viewport. Clear the site's own backing strips separately.
+  function clearWrappers(control) {
     let layer = control;
-    for (let node = control; node && node !== document.body; node = node.parentElement) {
-      if (sibling && node.contains(sibling)) break;
-      const rect = node.getBoundingClientRect();
-      if (rect.height > 160 || (control === fab && rect.width > 144 &&
-          node.querySelectorAll("a,button").length !== 1)) break;
+    for (let node = control.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (control === fab && node.contains(nav)) break;
+      if (node.matches(header + ',' + primary) || node.getBoundingClientRect().height > 200) break;
       const position = getComputedStyle(node).position;
       if (position === "absolute" || position === "fixed" || position === "sticky") {
-        // A fixed nav can sit in a second fixed strip with its own solid
-        // background. Include it only when it belongs entirely to the tabs.
-        if (control === nav && node !== nav &&
-            Array.from(node.querySelectorAll('button,a,input,[role="button"]')).some(el => !nav.contains(el))) break;
+        if (!controlsOnly(node)) break;
         layer = node;
-        if (control !== nav && position !== "absolute") break;
       }
     }
-    for (let node = control; ; node = node.parentElement) {
-      mark(node, name);
-      if (node === layer) break;
+    for (let node = control; node !== layer; node = node.parentElement) {
+      mark(node.parentElement, "data-xen-wrap");
     }
-    mark(layer, "data-xen-pin");
   }
 
   function bottomBar(node) {
-    if (node.closest(outside) || !node.querySelector(home) || !node.querySelector(other)) return false;
+    if (node.closest(outside) || node.matches(header) || node.querySelector(header + ',' + navigation) ||
+        !node.querySelector(home) || !node.querySelector(other)) return false;
     const rect = node.getBoundingClientRect();
     return rect.width >= innerWidth * .75 && rect.height > 0 && rect.height < 150 &&
-      rect.bottom >= innerHeight - 110 && node.querySelectorAll('a[href],button').length >= 3;
+      rect.bottom >= innerHeight - 110 && rect.top <= innerHeight + 1 &&
+      node.querySelectorAll('a[href],button').length >= 3;
   }
 
   function floating(node) {
@@ -66,18 +75,6 @@ function fitMobileNavigation(css) {
       if (getComputedStyle(el).position === "fixed") return true;
     }
     return false;
-  }
-
-  function sharedLayer() {
-    for (let node = nav.parentElement; node && node !== document.body; node = node.parentElement) {
-      if (node.getBoundingClientRect().height > 200) return;
-      if (!node.contains(fab)) continue;
-      if (getComputedStyle(node).position === "fixed" &&
-          Array.from(node.querySelectorAll("a,button")).every(el => nav.contains(el) || fab.contains(el))) {
-        mark(node, "data-xen-pair");
-      }
-      return;
-    }
   }
 
   function show() {
@@ -153,35 +150,42 @@ function fitMobileNavigation(css) {
     const changed = path !== location.pathname;
     path = location.pathname;
     const active = phone.matches && !blocked.test(path) && !document.fullscreenElement;
-    const bar = active ? Array.from(document.querySelectorAll('nav,[role="navigation"]')).find(bottomBar) : undefined;
+    const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
     const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
     root.toggleAttribute("data-xen-home", !!bar && /^\/home\/?$/.test(path));
     fitFeed();
-    if (nav === bar && fab === button && marks.every(([node,,parent]) => node.isConnected && node.parentElement === parent)) {
+    if (nav === bar && fab === button && marks.every(([node, name, parent]) => node.isConnected &&
+        node.parentElement === parent && (name !== "data-xen-wrap" || controlsOnly(node)))) {
       if (nav && !style.isConnected) document.head.append(style);
       if (changed) show();
       return;
     }
-    for (const [node, name] of marks) node.removeAttribute(name);
+    // Reading layout with the controls briefly unstyled would replay the
+    // slide from the start, even when only a parent moved.
+    for (const [node, name] of marks) {
+      if (node !== bar && node !== button) node.removeAttribute(name);
+    }
     marks.length = 0;
-    root.removeAttribute("data-xen-nav");
+    const keepPosition = nav && !changed;
     nav = bar;
     fab = button;
-    scroller = null;
-    if (!nav) return reportTabs();
+    if (!nav) {
+      root.removeAttribute("data-xen-nav");
+      scroller = null;
+      return reportTabs();
+    }
     if (!style) {
       style = document.createElement("style");
       style.textContent = css;
     }
     if (!style.isConnected) document.head.append(style);
-    pin(nav, "data-xen-bar", fab);
+    clearWrappers(nav);
     mark(nav, "data-xen-tabs");
     if (fab) {
-      sharedLayer();
-      pin(fab, "data-xen-compose", nav);
+      clearWrappers(fab);
       mark(fab, "data-xen-plus");
     }
-    show();
+    if (!keepPosition) show();
     reportTabs();
   }
 
@@ -251,7 +255,7 @@ function fitMobileNavigation(css) {
         (feed && !feed.isConnected)) return schedule();
     if (blocked.test(path)) return;
     for (const change of changes) {
-      if (nav && nav.contains(change.target)) return schedule();
+      if (nav && (nav.contains(change.target) || change.target.closest?.("[data-xen-wrap]"))) return schedule();
       if (awaitingFeed) {
         for (const added of change.addedNodes) {
           if (added.nodeType === 1 && (added.matches(primary + ",article") ||
@@ -264,7 +268,7 @@ function fitMobileNavigation(css) {
         }
         continue;
       }
-      if (change.target.closest?.('nav,[role="navigation"]')) return schedule();
+      if (change.target.closest?.(navigation)) return schedule();
       for (const added of change.addedNodes) {
         if (added.nodeType === 1 && (added.matches(controls) || added.querySelector(controls))) return schedule();
       }

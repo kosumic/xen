@@ -7,6 +7,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   const audio = document.getElementsByTagName("audio");
   const sheets = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
   let allowed = false, focused = true, managed, looping, scheduled, timer, frame;
+  let foreground, recovery, picked;
 
   function source(video) {
     // Android can retain currentSrc after a recycled post clears its
@@ -38,13 +39,13 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     return true;
   }
 
-  function candidate(video) {
+  function candidate(video, partial = false) {
     const box = video.getBoundingClientRect();
     if (box.width < 112 || box.height < 70 || box.bottom <= 0 || box.top >= innerHeight) return;
     const owner = ownerOf(video), src = source(video);
     const surface = video.closest('[data-testid="videoComponent"]') || video.closest(player) || video;
-    if (!src || !owner?.matches(post) || video.closest("aside,nav,[aria-busy=true]") ||
-        !rendered(video, box, surface) || !visible(video, owner, box, true)) return;
+    if (!src || !owner?.matches(post) || video.error || video.closest("aside,nav,form,[aria-busy=true]") ||
+        !rendered(video, box, surface) || (!partial && !visible(video, owner, box, true))) return;
     return {video, owner, src, box, surface};
   }
 
@@ -70,6 +71,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
 
   function clear() {
     unschedule();
+    release();
     // Ownership passes to the viewer when the user expands a video.
     stop(!!(document.fullscreenElement || document.pictureInPictureElement));
     updateLoop();
@@ -95,14 +97,23 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     }
   }
 
-  function start(item, manual) {
+  function start(item, resume) {
     const {video, src} = item;
-    // Resume an explicitly paused clip with its existing sound setting.
-    if (!manual || tried.get(video) !== src || !video.currentTime) video.muted = true;
+    // Resume the same clip with its existing sound setting.
+    if (!resume || tried.get(video) !== src || !video.currentTime) video.muted = true;
     tried.set(video, src);
     managed = item;
+    // X can interrupt its inline player a few frames into a muted
+    // automatic start. Manual play, recovery and browser controls are
+    // never eligible for another attempt.
+    if (!resume && !video.controls && item.surface !== video) item.startup = {path: location.pathname};
+    remember(item);
     video.playsInline = true;
-    video.play().catch(() => {
+    video.play().then(() => {
+      // A player can be stopped before the media clock advances. Only
+      // arm recovery if play actually succeeded and was still running.
+      if (managed === item && item.startup && !video.paused) item.startup.began = performance.now();
+    }, () => {
       if (managed === item) {
         stop(true);
         refresh();
@@ -111,21 +122,102 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     updateLoop(video);
   }
 
+  function cancelStartup() {
+    if (managed) managed.startup = null;
+  }
+
+  function interrupted(item) {
+    const attempt = managed?.startup;
+    return attempt && same(item, managed) && item.video.muted && !item.video.controls &&
+      attempt.path === location.pathname && performance.now() < attempt.retryUntil;
+  }
+
+  // X can pause the centered clip and start the next preview a few
+  // milliseconds later. Remember which clip was playing before the scroll,
+  // including when X itself started it. Never infer a handoff from a pause
+  // alone, and allow at most one correction per interruption.
+  function remember(item) {
+    if (!same(item, foreground)) {
+      foreground = {...item, path: location.pathname, until: performance.now() + 1200, correctedUntil: 0};
+    }
+  }
+
+  function release() {
+    cancelStartup();
+    clearTimeout(recovery);
+    recovery = foreground = picked = null;
+  }
+
+  function offset(box) {
+    return Math.abs((box.top + box.height / 2) / innerHeight - .5);
+  }
+
+  function centered(current, next) {
+    if (current.path !== location.pathname || !allowed || navigator.connection?.saveData ||
+        next.tagName !== "VIDEO" || next.paused || !next.muted || next.controls || next.srcObject ||
+        !next.isConnected || !available()) return;
+    const preview = candidate(next, true);
+    if (!preview || same(preview, picked) || preview.owner === current.owner) return;
+    const video = current.video;
+    if (!video.isConnected || video.controls || video.ended || video.seeking || video.srcObject) return;
+    const item = candidate(video);
+    if (!same(current, item)) return;
+    // Only intervene when one player is in the middle third and the
+    // other is at the edge. Normal scrolling still hands off to a new post.
+    if (offset(item.box) <= 1/6 && offset(preview.box) >= .3) return item;
+  }
+
+  function preferCenter(next, fresh) {
+    const current = fresh ? {...fresh, path: location.pathname} : foreground;
+    if (!current || current.video === next) return false;
+    if (!fresh) {
+      const now = performance.now();
+      // paused can change before WebView delivers the pause event.
+      if (now > current.until || now < current.correctedUntil ||
+          (current.video.paused && current.pausedAt && now - current.pausedAt > 350)) return false;
+    }
+    if (!centered(current, next)) return false;
+    if (recovery) return true;
+    // Let the site's own delayed autoplay decision finish. Pausing its
+    // preview during the play event can make it immediately start again.
+    const src = source(next), owner = ownerOf(next);
+    unschedule();
+    recovery = setTimeout(() => {
+      recovery = null;
+      refresh();
+      if ((!fresh && foreground !== current) || source(next) !== src || ownerOf(next) !== owner) return;
+      const item = centered(current, next);
+      if (!item) return;
+      for (const track of audio) if (!track.paused) return;
+      for (const v of videos) if (!v.paused && v !== next && v !== item.video) return;
+      if (!fresh) current.correctedUntil = performance.now() + 1200;
+      next.pause();
+      tried.delete(next);
+      if (item.video.paused) start(item, !fresh);
+    }, 180);
+    return true;
+  }
+
   function update(settled, tapped) {
     if (!videos.length || !available()) return clear();
     for (const track of audio) if (!track.paused) return clear();
+    if (recovery) return;
 
     // Keep the current player through a small scroll. Otherwise choose
     // the clip closest to the middle, giving an existing player priority.
-    let best, distance = Infinity, busy = false;
+    let best, nearest, playing, distance = Infinity, busy = false;
     for (const video of videos) {
+      if (!video.paused) {
+        if (playing) busy = true;
+        playing = video;
+      }
       const item = candidate(video);
       if (!item) {
         if (!video.paused && video !== managed?.video && (!video.muted || video.srcObject)) busy = true;
         continue;
       }
-      const {top, height} = item.box;
-      const score = Math.abs(top + height / 2 - innerHeight / 2);
+      const score = offset(item.box);
+      if (!nearest || score < offset(nearest.box)) nearest = item;
       if (!best || (!video.paused && best.video.paused) ||
           (video.paused === best.video.paused && score < distance)) {
         best = item;
@@ -133,6 +225,16 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
       }
     }
     if (!best) return clear();
+    // WebView can draw a frame after changing both players' paused
+    // flags but before dispatching play. Check the same handoff here
+    // before replacing the foreground clip and losing its sound setting.
+    if (!busy && playing && nearest.video.paused) {
+      if (same(nearest, foreground)) {
+        if (preferCenter(playing)) return;
+      } else if (tried.get(nearest.video) !== nearest.src && preferCenter(playing, nearest)) {
+        return;
+      }
+    }
     if (managed && !same(managed, best)) stop();
 
     const {video, src} = best;
@@ -141,10 +243,12 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     // A short preview may finish before the live timeline is uncovered.
     // Otherwise wait for a tap after completion, pause or a refused start.
     const canStart = video.paused && !busy && !video.srcObject && !video.seeking;
-    const needsTap = !allowed || navigator.connection?.saveData || tried.get(video) === src ||
+    const retry = canStart && !playing && !video.ended && interrupted(best);
+    const needsTap = !allowed || navigator.connection?.saveData || (tried.get(video) === src && !retry) ||
       (video.ended && !shortClip(video));
     badges.update(best, rendered, canStart && needsTap);
     if (!video.paused) {
+      remember(best);
       if (!video.muted || video.currentTime > 0) tried.set(video, src);
       return unschedule();
     }
@@ -154,7 +258,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (!canStart || (needsTap && !manual)) return unschedule();
     if (manual || same(best, settled)) {
       unschedule();
-      start(best, manual);
+      start(best, manual || retry);
     } else if (!same(best, scheduled)) {
       unschedule();
       scheduled = best;
@@ -163,7 +267,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   }
 
   function hasMedia() {
-    return videos.length || managed || looping || speaker.video || badges.active;
+    return videos.length || managed || foreground || recovery || looping || speaker.video || badges.active;
   }
 
   function refresh() {
@@ -173,10 +277,47 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   }
 
   document.addEventListener("scroll", () => {
+    if (foreground && !foreground.video.paused) foreground.until = performance.now() + 1200;
     unschedule();
     refresh();
   }, passive);
+  for (const name of ["pointerdown", "touchstart"]) {
+    document.addEventListener(name, cancelStartup, passive);
+  }
+  document.addEventListener("seeking", ({target}) => {
+    if (target === managed?.video) cancelStartup();
+  }, passive);
+  for (const name of ["click", "keydown"]) {
+    document.addEventListener(name, e => {
+      if (!hasMedia() || !feed()) return;
+      // The speaker changes sound on the same clip. Keep its identity
+      // through an immediate swipe, even before the next paint.
+      if (!recovery && speaker.video && e.target.closest?.("[data-xen-player]")) return cancelStartup();
+      release();
+      const video = e.target.closest?.(post)?.querySelector("video");
+      if (video) picked = {video, src: source(video), owner: ownerOf(video)};
+      refresh();
+    }, passive);
+  }
+  document.addEventListener("pause", ({target}) => {
+    if (target === picked?.video) picked = null;
+    if (target === foreground?.video) foreground.pausedAt = performance.now();
+    const attempt = managed?.startup;
+    if (!attempt || target !== managed.video) return;
+    // A rejected play() or an immediate refusal must wait for a tap.
+    // Reuse the normal settle timer so a scroll, another player or
+    // leaving Home can still cancel the recovery.
+    const now = performance.now();
+    if (target.paused && !target.ended && !target.seeking && target.readyState >= 2 &&
+        attempt.began !== undefined && now - attempt.began <= 1500 && !attempt.retryUntil) {
+      attempt.retryUntil = now + 900;
+      update();
+    } else cancelStartup();
+  }, passive);
   document.addEventListener("play", ({target}) => {
+    if (target === managed?.video && managed.startup?.retryUntil) cancelStartup();
+    if (preferCenter(target)) return refresh();
+    if (target === foreground?.video) foreground.pausedAt = 0;
     // Don't count a muted start at zero while the page prepares its poster
     // as a previous attempt to play the clip.
     if (target.tagName === "VIDEO" && !target.paused && available() &&
@@ -368,6 +509,21 @@ function inlineVideoBadges(onPlay) {
     const hit = document.elementFromPoint(box.left + 24, box.bottom - 17);
     let showTime = !needsTap && Number.isFinite(video.duration) && video.duration > 0 && owner.contains(hit) &&
       !inlineVideoControl(hit, box, rendered);
+    // Shared videos can put the time, avatar and creator in one badge.
+    // It ignores pointer events, and its transparent avatar image is
+    // painted by the parent. A hit test alone misses the entire badge.
+    if (showTime) {
+      for (const avatar of owner.querySelectorAll('img[src*="/profile_images/"]')) {
+        const r = avatar.getBoundingClientRect();
+        if (r.width >= 8 && r.width <= 40 && r.height >= 8 && r.height <= 40 &&
+            r.left >= box.left && r.left < box.left + box.width / 2 &&
+            r.bottom <= box.bottom && r.top >= box.bottom - 56 &&
+            rendered(avatar.parentElement, r, owner)) {
+          showTime = false;
+          break;
+        }
+      }
+    }
     // A linked Play icon and the media can be siblings. Search their
     // smallest shared container without crossing into another post.
     const target = inlineVideoHit(box.left + box.width / 2, box.top + box.height / 2);
@@ -381,8 +537,11 @@ function inlineVideoBadges(onPlay) {
       if (el.contains(video)) continue;
       // A copy of an old poster badge can be a new, active site control.
       if (el.hasAttribute("data-xen-badge") && !marked.has(el)) el.removeAttribute("data-xen-badge");
-      const label = el.getAttribute("aria-label") || "";
+      const label = (el.getAttribute("aria-label") || "").trim();
+      // X appends the duration to the accessible Play label, leaving
+      // extra spaces for omitted time units. Keep other actions intact.
       const play = /^(?:play(?: video)?|播放(?:视频|影片)?)$/i.test(label) ||
+        /^play video\.\s+(?:\d+\s+(?:hours?|minutes?|seconds?)\s+){1,3}long$/i.test(label) ||
         (!label && el.matches('[data-testid="playButton" i]'));
       const text = !el.childElementCount && el.matches("span") ? el.textContent.trim() : "";
       const status = /^(?:GIF|LIVE|直播中?)$/i.test(text) || el.matches('[role="timer"]');

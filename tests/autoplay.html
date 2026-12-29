@@ -285,7 +285,7 @@
     clip.setAttribute("aria-hidden", "true");
     first.replaceWith(clip);
     const play = document.createElement("button");
-    play.setAttribute("aria-label", "Play video");
+    play.setAttribute("aria-label", "Play Video.   4 seconds long");
     play.style.cssText = "position:absolute;inset:0;margin:auto;width:58px;height:58px";
     play.textContent = "▶";
     const time = document.createElement("span");
@@ -353,6 +353,9 @@
     await expect(() => shown(play), "hid a real pause control");
     play.setAttribute("aria-label", "Play video");
     await expect(() => !shown(play), "missed a recycled play badge");
+    play.setAttribute("aria-label", "Play Video.  2 minutes 43 seconds long");
+    await wait(120);
+    check(!shown(play) && playing(clip), "duration in the viewer label left Play over a running clip");
     speaker().click();
     let previous = clip.currentTime, wrap = false;
     await expect(() => {
@@ -416,12 +419,16 @@
     check(!shown(play) && playHere(), "the linked sibling poster reclaimed the center tap");
     play.setAttribute("aria-label", "More options");
     await expect(() => shown(play) && !playHere(), "covered a different action in the same place");
-    play.setAttribute("aria-label", "Play video");
+    play.setAttribute("aria-label", "Play Video. More options");
+    await wait(130);
+    check(shown(play) && !playHere(), "covered an unrelated player action beginning with Play");
+    play.setAttribute("aria-label", "Play Video.   15 seconds long");
     await expect(() => playHere() && !shown(play), "did not recover after the viewer action returned");
     tapPlayHere(clip);
-    await expect(() => playing(clip) && speaker() && !playHere(), "data saving blocked a user tap");
-    check(clip.muted && !clip.loop && !opens && !document.fullscreenElement && !shown(play),
-      "manual play changed data saving or navigation or left Play over the running video");
+    await expect(() => playing(clip) && speaker() && !playHere() && !shown(play),
+      "data saving blocked a user tap or left Play over the running video");
+    check(clip.muted && !clip.loop && !opens && !document.fullscreenElement,
+      "manual play changed data saving or navigation");
     section.removeAttribute("role");
     await expect(() => clip.ended && playHere(), "ended clip missing manual replay");
     tapPlayHere(clip);
@@ -457,6 +464,184 @@
     await expect(() => !early.ended && playing(early) && early.muted && speaker(),
       "finished preview did not start on first appearance");
     await expect(() => !shown(play) && !shown(time) && timeAligned(early), "restored a stale Play screen");
+    host.setActive(false, false);
+
+    // Home can pause a fully visible video, then start the next muted
+    // preview at the very bottom a few milliseconds later.
+    scrollTo(0, 0);
+    early.style.height = "54vh";
+    early.src = urls[0];
+    const edge = second.closest("article");
+    edge.style.cssText = "position:absolute;top:90vh;width:100%;height:17vh;padding-top:0";
+    second.style.height = "17vh";
+    second.src = urls[2];
+    second.muted = true;
+    second.preload = "auto";
+    host.setActive(true, true);
+    await expect(() => playing(early) && second.readyState >= 2, "two inline clips never became ready");
+    scrollBy(0, 32);
+    await wait(100);
+    const beforeSwitch = plays;
+    early.pause();
+    await wait(18);
+    await second.play().catch(() => {});
+    // The page can reassert its choice while the edge preview is starting.
+    await wait(110);
+    if (second.paused) {
+      early.pause();
+      await second.play();
+    }
+    await expect(() => playing(early) && second.paused && timeAligned(early),
+      "a muted edge preview took over the centered video after a small scroll");
+    await wait(1450);
+    check(plays === beforeSwitch + 1 && playing(early) && second.paused,
+      "two competing players kept restarting");
+    scrollBy(0, 12);
+    await wait(100);
+    early.pause();
+    second.click();
+    await second.play();
+    await wait(380);
+    check(early.paused && playing(second), "overrode a tap to switch videos");
+    second.pause();
+    host.setActive(false, false);
+
+    // The smaller preview can already be playing when Home appears.
+    early.src = urls[3];
+    await second.play();
+    host.setActive(true, true);
+    await expect(() => playing(early) && early.muted && second.paused && timeAligned(early),
+      "an existing muted edge preview kept the first centered clip paused");
+    speaker().click();
+    scrollBy(0, -12);
+    await wait(120);
+    early.pause();
+    await second.play();
+    await expect(() => playing(early) && !early.muted && second.paused,
+      "a short scroll lost the centered video's sound setting");
+    host.setActive(false, false);
+
+    // A tap on the smaller player while X is starting it confirms that
+    // choice. Switching sound on also gives it priority.
+    for (const action of ["tap", "unmute"]) {
+      early.src = action === "tap" ? urls[1] : urls[2];
+      host.setActive(true, true);
+      await expect(() => playing(early), "could not prepare an interrupted video");
+      early.pause();
+      await second.play();
+      await wait(40);
+      if (action === "tap") second.click();
+      else second.muted = false;
+      await wait(420);
+      check(early.paused && playing(second), "ignored " + action + " during a playback switch");
+      host.setActive(false, false);
+      second.pause();
+      second.muted = true;
+    }
+
+    // Moving the next player into the middle while the page is switching
+    // should make it the new player, with no jump back to the old post.
+    early.src = urls[4];
+    host.setActive(true, true);
+    await expect(() => playing(early), "could not prepare a scroll to the next post");
+    early.pause();
+    await second.play();
+    scrollTo(0, innerHeight * .5);
+    await wait(550);
+    check(early.paused && playing(second) && timeAligned(second),
+      "resumed the old video after the next one moved to the center");
+    host.setActive(false, false);
+    second.pause();
+    edge.remove();
+    scrollTo(0, 0);
+
+    // The live player sometimes pauses a repost a few frames into
+    // autoplay with no scroll, input or competing player.
+    const attribution = document.createElement("span");
+    attribution.dataset.testid = "socialContext";
+    attribution.textContent = "Reposted";
+    section.before(attribution);
+    async function startPreview(src) {
+      host.setActive(false, false);
+      early.src = src;
+      host.setActive(true, true);
+      await expect(() => playing(early) && early.currentTime > .2 && early.muted && timeAligned(early),
+        "reposted clip failed to start inline");
+    }
+    await startPreview(urls[0]);
+    const firstAttempt = plays, pausedAt = early.currentTime;
+    early.pause();
+    await expect(() => playing(early) && early.currentTime > pausedAt + .1 && timeAligned(early) && speaker(),
+      "repost stayed paused after its first frames");
+    check(plays === firstAttempt + 1 && early.muted && !shown(play) && !playHere(),
+      "repost recovery restarted playback repeatedly or kept a Play icon");
+    early.pause();
+    await wait(600);
+    check(early.paused && plays === firstAttempt + 1 && playHere(),
+      "kept restarting a repost after a second pause");
+
+    // A quoted video plays in a linked card. No tap on the player,
+    // the enclosing post or the card should be necessary.
+    const quote = document.createElement("div");
+    quote.setAttribute("role", "link");
+    quote.dataset.slot = "embedded-tweet-frame";
+    attribution.replaceWith(quote);
+    quote.append(section);
+    await startPreview(urls[1]);
+    early.pause();
+    await expect(() => playing(early) && speaker() && timeAligned(early) && !shown(play),
+      "the linked quote did not recover inline");
+    check(!opens && !document.fullscreenElement, "autoplay followed the quoted post link");
+
+    const pauseButton = document.createElement("button");
+    pauseButton.textContent = "Pause video";
+    pauseButton.onclick = () => early.pause();
+    document.body.append(pauseButton);
+    await startPreview(urls[2]);
+    pauseButton.click();
+    await wait(600);
+    check(early.paused && playHere(), "ignored a deliberate pause during startup");
+    await startPreview(urls[3]);
+    early.pause();
+    await wait(40);
+    pauseButton.click();
+    await wait(600);
+    check(early.paused && playHere(), "ignored a tap while a repost was about to resume");
+    await startPreview(urls[4]);
+    early.pause();
+    host.setActive(false, false);
+    await wait(600);
+    check(early.paused && !speaker() && !playHere(), "a repost resumed in the background");
+    pauseButton.remove();
+
+    // A shared video can carry the original creator's own link over the
+    // bottom left corner. Leave the link usable in place of a countdown.
+    quote.replaceWith(section);
+    const creator = document.createElement("a");
+    creator.href = "/sample";
+    creator.style.cssText = "position:absolute;left:8px;bottom:8px;width:60%;height:26px";
+    creator.textContent = "Original creator";
+    const credit = document.createElement("div");
+    credit.style.cssText = "position:absolute;left:12px;bottom:12px;display:flex;gap:8px;align-items:center;pointer-events:none";
+    credit.setAttribute("aria-hidden", "true");
+    credit.innerHTML = '<span>0:02</span><div><img alt="" style="width:13px;height:13px;opacity:0" ' +
+      'src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E#/profile_images/sample"></div>Original creator';
+    time.replaceWith(credit);
+    const prior = plays;
+    early.src = urls[0];
+    early.addEventListener("playing", () => setTimeout(() => early.pause(), 14), {once:true});
+    host.setActive(true, true);
+    await expect(() => plays === prior + 2 && playing(early) && early.currentTime > .25 && speaker(),
+      "missed an interruption just after a creator-attributed clip began playing");
+    check(!timer() && shown(credit.firstElementChild) && !shown(play),
+      "replaced part of the site's combined time and creator badge");
+    credit.replaceWith(creator);
+    await wait(120);
+    const rect = creator.getBoundingClientRect();
+    check(creator.contains(document.elementFromPoint(rect.left + 12, rect.top + 12)) &&
+      !timer() && !shown(play) && !playHere(), "covered the original creator link or left a Play button");
+    creator.replaceWith(time);
+    await expect(() => timeAligned(early) && !shown(time), "a normal video lost its time after a creator badge");
     host.setActive(false, false);
     check(opens === 0, "activated a post or poster");
     result.textContent = "PASS · " + count + " autoplay checks";

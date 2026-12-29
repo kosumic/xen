@@ -23,6 +23,24 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Reposted videos in Xen 0.6.15
+
+Three live reposts on a phone-sized Home page in desktop Chrome started muted and paused after 1.05, 0.24 and 0.28 seconds. A portrait video also paused before its playback clock advanced. The media had loaded. Xen treated each interruption as a deliberate pause.
+
+After a successful automatic start, Xen watches for one early pause. If it occurs in the first 1.5 seconds, Xen checks again after scrolling settles. The same player, post and source must still be eligible. A tap, seek, rejected start, second interruption or leaving the feed stops recovery. On a live portrait repost the clip paused at 0.26 seconds, resumed automatically 183 milliseconds later and continued past five seconds.
+
+X sometimes groups the remaining time and the original creator in a single badge that ignores pointer events. Xen now leaves that badge intact. In a controlled interruption on a live shared video, playback resumed after 194 milliseconds with one time display and one speaker. Android 16 WebView checks used generated media, including linked quotes and both interactive and decorative credits.
+
+Android WebView can draw a frame between one player pausing and the other dispatching its play event. Xen now checks both players before switching the active clip on that frame. A repeated Android test lost the unmuted clip on its third switch before this change. Two runs of 24 switches each passed afterward.
+
+## Live Home playback in Xen 0.6.14
+
+On one signed-in Home page in desktop Chrome at a phone-sized viewport (427 × 884 CSS pixels), all nine video cards had loaded inline media. All seven Play buttons belonged to those players. Five included a duration in the accessible label, such as `Play Video.   15 seconds long`. Xen 0.6.13 missed that form and left the website’s viewer button in the center. On the same paused player, the updated **Play here** control played the clip for 29 seconds on Home. This sample cannot establish how often other feeds or Android WebView receive a playable source.
+
+After a 32-pixel scroll, the fully visible clip paused and a smaller muted video at the bottom started 18 milliseconds later. Xen used to give any playing clip priority. It now waits for X’s player selection to settle, then checks the positions and media again. It can restore the centered clip once if a muted preview in a different post took over near the edge. A tap, a keyboard action, another audio source, a changed player or a larger scroll can cancel recovery.
+
+In a controlled replay of that switch on the two live players, the centered clip resumed after 215 milliseconds, with the speaker and countdown visible. Android 16 WebView tests used local videos and simulated the same timing. They also covered sound retention, a deliberate switch to the smaller video and scrolling the new post into the center.
+
 ## Home and inline playback in Xen 0.6.13
 
 On a cold launch, cached posts fill Home while X loads. The old reader stayed open after a scroll, hiding the live feed and keeping video playback inactive. Live posts, account prompts and errors now replace the cache automatically. If you scroll before the live feed appears, Xen matches the post in the upper third of the screen against posts already mounted on Home. It compares IDs locally and sends only the scroll distance to the page. It skips the adjustment if X has already scrolled or the post is missing.

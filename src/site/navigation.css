@@ -169,6 +169,24 @@
               linear-gradient(white, white) center / 2px 16px no-repeat;
 }
 
+/* Match the two grays measured on Android only on X's standard black
+   surface. Preserve link colors, custom themes and contrast preferences. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  @container style(--x-bg-primary: #000) or style(--x-bg-primary: #000000) or style(--x-bg-primary: rgb(0, 0, 0)) {
+    :root[data-xen-home] :is(
+      [data-xen-tabs], main [data-href*="/status/"] > article, main article[data-testid="tweet"]
+    ):not(article *, [role="dialog"] *, [data-slot="embedded-tweet-frame"] *) {
+      @container style(--x-fg-primary: #e7e9ea) or style(--x-fg-primary: rgb(231, 233, 234)) {
+        --x-fg-primary: #d9d9d9;
+        --xen-ink: #d9d9d9;
+      }
+      @container style(--x-fg-secondary: #71767b) or style(--x-fg-secondary: rgb(113, 118, 123)) {
+        --x-fg-secondary: #7c838a;
+      }
+    }
+  }
+}
+
 /* Only full-size Home rows with a leading avatar column. X uses a separate
    article for quoted posts, and may reuse a row while scrolling. */
 :root[data-xen-home] main :is(

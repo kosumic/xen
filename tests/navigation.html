@@ -5,9 +5,9 @@
 <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
 <title>Xen mobile navigation checks</title>
 <style>
-  :root { color-scheme: dark; --x-bg-primary: #000; --x-fg-primary: #d9d9d9; background: #000; color:#eee; font:16px/1.4 sans-serif }
+  :root { color-scheme: dark; --x-bg-primary: #000; --x-fg-primary: #e7e9ea; --x-fg-secondary: #71767b; background: #000; color:#eee; font:16px/1.4 sans-serif }
   @media (prefers-color-scheme:light) {
-    :root {color-scheme: light; --x-bg-primary: white; --x-fg-primary: #101418; background:white; color:#101418}
+    :root {color-scheme: light; --x-bg-primary: white; --x-fg-primary: #101418; --x-fg-secondary:#536471; background:white; color:#101418}
   }
   * {box-sizing:border-box}
   body {margin:0}
@@ -17,7 +17,8 @@
   nav, nav div, a, button {display:flex; align-items:center; justify-content:center}
   button, a {border:0; background:none; color:inherit; text-decoration:none; font:inherit}
   svg {width:30px; height:30px; fill:currentColor}
-  article {display:flex; padding:12px 19px; border-bottom:1px solid #8885}
+  article {display:flex; color:var(--x-fg-primary); padding:12px 19px; border-bottom:1px solid #8885}
+  article small {color:var(--x-fg-secondary)}
   .x-avatar {width:44px; height:44px; background:#397088; border-radius:50%; display:grid; place-items:center; color:white}
   article > div:first-child {margin-inline-end:9px}
   article > div + div {flex:1; min-width:0}
@@ -166,6 +167,27 @@
       if (canRoute) {
         check(near(rect(find(".media")).left, 64) && near(rect(find(".media")).right, width() - 12), "Home post gutters");
         check(near(rect(find(".x-avatar")).width, 48), "Home avatar size");
+        if (matchMedia("(forced-colors: none) and (prefers-contrast: no-preference)").matches) {
+          const color = selector => getComputedStyle(find(selector)).color;
+          const post = "main article";
+          const light = matchMedia("(prefers-color-scheme: light)").matches;
+          const ink = light ? "rgb(16, 20, 24)" : "rgb(217, 217, 217)";
+          check(color(post) === ink && color(".frame nav a") === ink, "Home text or tab color");
+          check(color(post+" small") === (light ? "rgb(83, 100, 113)" : "rgb(124, 131, 138)"), "post metadata color");
+          const link = document.createElement("a");
+          link.style.color = "#1d9bf0";
+          link.textContent = "Show more";
+          find(post+" > div + div").append(link);
+          check(getComputedStyle(link).color === "rgb(29, 155, 240)", "link lost its accent color");
+          link.remove();
+          main.style.cssText = "--x-bg-primary:rgb(0, 0, 0);--x-fg-primary:rgb(231, 233, 234);--x-fg-secondary:rgb(113, 118, 123)";
+          check(color(post) === "rgb(217, 217, 217)" && color(post+" small") === "rgb(124, 131, 138)", "black theme with RGB colors");
+          main.style.cssText = "--x-bg-primary:#000;--x-fg-primary:#fff;--x-fg-secondary:#ccc";
+          check(color(post) === "rgb(255, 255, 255)" && color(post+" small") === "rgb(204, 204, 204)", "custom colors changed");
+          main.style.cssText = "--x-bg-primary:white;--x-fg-primary:#101418;--x-fg-secondary:#71767b";
+          check(color(post) === "rgb(16, 20, 24)" && color(post+" small") === "rgb(113, 118, 123)", "light theme changed");
+          main.removeAttribute("style");
+        }
         const quote = find("article").cloneNode(true);
         find("article > div + div").append(quote);
         check(near(rect(quote.querySelector(".x-avatar")).width, 44), "quoted post was resized");
@@ -223,6 +245,9 @@
           await settle(() => rect(home()).width === 30);
           check(near(rect(home()).width, 30) && near(rect(fab).width, 62) && near(rect(bar).height, 85),
             "original layout on " + path + " (" + [rect(home()).width, rect(fab).width, rect(bar).height].join(", ") + ")");
+          if (matchMedia("(forced-colors: none) and (prefers-color-scheme: dark)").matches) {
+            check(getComputedStyle(find("main article")).color === "rgb(231, 233, 234)", "post styling leaked onto " + path);
+          }
         }
         check(near(rect(main).bottom, innerHeight - 80), "leaving Home should restore the original viewport");
         main.removeAttribute("style");
@@ -273,6 +298,42 @@
         scrollTo(0, 0);
         layer.remove();
         await settle(raised);
+
+        // A drawer can have its own history entry without changing /home.
+        // The site closes it on popstate. Never unwind into a login form.
+        if (window.navigation?.traverseTo) {
+          const back = () => window[Symbol.for("dev.kosumi.xen.navigation")].closeHomeMenu();
+          const drawer = document.createElement("div");
+          drawer.setAttribute("role", "menu");
+          drawer.style.cssText = "position:fixed;inset:0 30% 0 0;z-index:11;background:#222";
+          drawer.innerHTML = "<button>Bookmarks</button>";
+          document.body.append(drawer);
+          go("/i/flow/login");
+          history.pushState({}, "", "/home");
+          check(!back(), "a menu without a Home entry could go back into login");
+          const previous = window.navigation.currentEntry.key;
+          drawer.hidden = true;
+          history.pushState({}, "", "/home");
+          check(!back(), "a hidden menu consumed Back");
+          drawer.hidden = false;
+          drawer.style.transform = "translateX(-100%)";
+          check(!back(), "an offscreen drawer consumed Back");
+          drawer.style.transform = "";
+          drawer.setAttribute("aria-hidden", "true");
+          check(!back(), "a dismissed drawer consumed Back");
+          drawer.removeAttribute("aria-hidden");
+          if (drawer.checkVisibility) {
+            drawer.style.opacity = "0";
+            check(!back(), "a fully faded drawer consumed Back");
+            drawer.style.opacity = "";
+          }
+          window.addEventListener("popstate", () => drawer.remove(), {once:true});
+          check(back(), "Back left Home instead of closing its drawer");
+          await settle(() => !drawer.isConnected);
+          check(!drawer.isConnected && window.navigation.currentEntry.key === previous &&
+            location.pathname === "/home", "Back did not restore the same Home page");
+          check(!back(), "the page kept handling Back after the drawer closed");
+        }
       }
       const link = nav.querySelector("a");
       const replacement = document.createElement("button");

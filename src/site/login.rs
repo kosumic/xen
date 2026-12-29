@@ -24,6 +24,10 @@ pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
 pub(super) async fn secure(_: bool) -> Result<()> {
     Ok(())
 }
+#[cfg(all(not(target_os = "android"), not(test)))]
+pub(super) async fn leave_home() -> Result<()> {
+    Ok(())
+}
 
 pub(super) struct PageStatus {
     pub progress: i32,

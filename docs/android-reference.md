@@ -23,6 +23,30 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Home in Xen 0.6.8
+
+The Android 16 test package rendered generated posts with the release navigation code. The reference measurements come from the supplied X phone screenshot and recording. Both displays measured 960 × 2142 px at 360 dpi. The emulator used WebView 133 and 1.3× font scale.
+
+| Measurement in pixels | X on the Pixel | Xen on the emulator |
+| --- | ---: | ---: |
+| Divider from top | 1961 | 1962 |
+| Home icon center from top | 2025 | 2026 |
+| Compose center from top | 1862 | 1864 |
+| Compose diameter | 126 | 126 |
+| Compose travel when tabs hide | about 126 | 126 |
+| Post avatar left edge and width | 18, 108 | 18, 108 |
+| Media left edge | 144 | 144 |
+
+The earlier Xen phone screenshot placed the avatar at 7 px and the media at 139 px. The posts in the two phone screenshots differ. The test captures establish the target spacing on a recognized layout. A comparison of the same post in both signed-in apps is still needed to judge live spacing, line breaks, action rows and scroll smoothness.
+
+In the black theme, the phone screenshots showed brighter body text and darker metadata in Xen. The [Home styles](../src/site/navigation.css) now adjust the site's matching theme colors on recognized posts and tabs. The emulator rendered the same generated text in `#d9d9d9` and metadata in `#7c838a`, matching the X sample. The [navigation checks](../tests/navigation.html) cover light and custom colors, links and navigating away from Home. Different theme values or a WebView without CSS style queries can leave the original colors in place.
+
+In 0.6.7, Android Back sent the test app to the launcher while a drawer was open. The drawer added a history entry with the same Home address. In 0.6.8, Back asks the page to dismiss a visible menu through its own history only when the immediately preceding entry has the same Home address and belongs to the same document. The page reports only a request number and whether it handled Back. The app never taps a menu item. Without a matching entry or the browser's Navigation API, Back keeps the existing Home background behavior.
+
+In the emulator, the first Back closed the drawer and the next left Home. The settled screenshots of the scrolled feed were identical before leaving and after returning. A separate case with sign-in as the preceding entry stayed out of the sign-in form. Upgrading the production APK from 0.6.7 to 0.6.8 preserved the installation and opened X’s public sign-in choices. No new account login was used for these tests.
+
+The navigation fixture passed 142 checks at both 1.3× and 1.6× text size in dark mode. Light mode passed 136 checks, skipping the six dark-mode route checks. The wide-screen case kept the original controls. The same build passed 23 startup, 99 filtering and 24 playback checks in WebView. The Rust suite passed 23 tests.
+
 ## Bottom bar on the Pixel 9 Pro
 
 The Xen 0.6.2 screenshot and X recording both measure 960 × 2142 px at 2.25 px per dp. The screenshot caught Xen’s controls faded over a video. The X measurements use a settled frame at 4.20 s. Distances are rounded and measured from the physical screen edge.

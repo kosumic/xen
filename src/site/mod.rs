@@ -55,6 +55,7 @@ struct Browser {
     signing_in: Stored<bool>,
     phone_tabs: Signal<bool>,
     back_available: Stored<bool>,
+    menu_back: Stored<(u64, Option<bool>)>,
     notice: Signal<Option<&'static str>>,
 }
 
@@ -85,6 +86,39 @@ impl Browser {
                 }
             })
         });
+    }
+
+    // Only ask on Back from a loaded Home with history. Checking once
+    // avoids observing every timeline mutation just to detect a drawer.
+    async fn keep_home_open(self, node: nsh_core::NodeId) -> bool {
+        let ticket = self.menu_back.get().0.wrapping_add(1);
+        self.menu_back.replace((ticket, None));
+        self.view.inject_java_script(format!(
+            "(() => {{
+                if (window !== window.top || location.origin !== 'https://x.com') return;
+                const handled = window[Symbol.for('dev.kosumi.xen.navigation')]?.closeHomeMenu();
+                window.nsh.postMessage('xen:back:{ticket}:' + (handled ? 'menu' : 'home'));
+            }})();"
+        ));
+        // A busy or old WebView may never reply. Do not trap the user.
+        for _ in 0..10 {
+            timer(Duration::from_millis(16)).await;
+            let (current, reply) = self.menu_back.get();
+            if current != ticket || reply == Some(true) {
+                return true;
+            }
+            if reply == Some(false) {
+                break;
+            }
+        }
+        // Don't background a post or prompt that opened while we waited.
+        self.view.node() != Some(node)
+            || !login::saved()
+            || self.protected.get()
+            || keyboard_height().0 > 0.
+            || login::page_status(node)
+                .await
+                .is_some_and(|s| s.page != Some(Page::Home))
     }
 
     fn back(self) -> bool {
@@ -124,9 +158,15 @@ impl Browser {
                     .and_then(|s| s.page)
                     .or_else(|| self.page.get());
                 if matches!(page, Some(Page::Home) | None) {
+                    if status.as_ref().is_some_and(|s| {
+                        s.page == Some(Page::Home) && s.can_go_back && s.progress == 100
+                    }) && !self.protected.get()
+                        && self.keep_home_open(node).await
+                    {
+                        return;
+                    }
                     // Keep the timeline (including a pending Home load) and
                     // never walk backward through login history from it.
-                    #[cfg(any(target_os = "android", test))]
                     if let Err(message) = login::leave_home().await {
                         self.notify(message);
                     }
@@ -328,6 +368,15 @@ impl Browser {
                     preview.dismiss();
                     waiting.set(None);
                 }
+                if let Some((ticket, result)) = message
+                    .strip_prefix("xen:back:")
+                    .and_then(|s| s.split_once(':'))
+                    && let Ok(ticket) = ticket.parse::<u64>()
+                    && self.menu_back.get() == (ticket, None)
+                    && matches!(result, "menu" | "home")
+                {
+                    self.menu_back.replace((ticket, Some(result == "menu")));
+                }
                 if message == "xen:account-change" {
                     preview.dismiss();
                     #[cfg(target_os = "android")]
@@ -490,6 +539,7 @@ pub fn root() -> View {
         signing_in: stored(false),
         phone_tabs: signal(false),
         back_available: stored(false),
+        menu_back: stored((0, None)),
         notice: signal(None),
     };
     on_back_press(move || app.back());

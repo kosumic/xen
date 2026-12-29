@@ -220,6 +220,29 @@ function fitMobileNavigation(css) {
   }
 
   window[key] = {
+    // Some drawers push /home over /home. Return to that specific entry
+    // only while the corresponding menu is visible in this document.
+    closeHomeMenu() {
+      const stack = window.navigation;
+      if (!/^\/home\/?$/.test(location.pathname) || location.search || location.hash ||
+          document.visibilityState !== "visible" || document.fullscreenElement ||
+          !stack?.canGoBack || !stack.currentEntry || !stack.traverseTo) return false;
+      const previous = stack.entries()[stack.currentEntry.index - 1];
+      if (!previous?.sameDocument || previous.url !== location.href) return false;
+      const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
+      for (const menu of document.querySelectorAll(menus)) {
+        if (menu.closest('article,form,[inert],[aria-hidden="true"],[role="alertdialog"]')) continue;
+        if (menu.checkVisibility && !menu.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+        const rect = menu.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2 || rect.bottom <= 0 || rect.top >= innerHeight ||
+            rect.right <= 0 || rect.left >= innerWidth || getComputedStyle(menu).visibility !== "visible") continue;
+        // Leave dismissal to the site's own history handler. Never guess
+        // which button would dismiss a sheet or walk back through login.
+        stack.traverseTo(previous.key);
+        return true;
+      }
+      return false;
+    },
     refresh() {
       // A tab strip can already be mounted when a sign-in redirect finishes.
       if (nav && nav.isConnected && !blocked.test(location.pathname)) reportTabs();

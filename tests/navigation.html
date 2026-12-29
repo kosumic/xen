@@ -73,8 +73,8 @@
   }
   const bar = find(".frame");
   const nav = find(".frame nav");
-  const holder = find(".float");
-  const fab = find(".float button");
+  let holder = find(".float");
+  let fab = find(".float button");
   if (demo) find("#inline").remove();
   let taps = 0;
   fab.addEventListener("click", () => { taps++; if (demo) find("header").textContent = "Compose pressed"; });
@@ -373,6 +373,51 @@
       scrollTo(0, 0);
       await settle(raised);
       shown();
+
+      // X can add Compose in its own aside before the tab strip. A
+      // translated parent anchors fixed descendants at the screen bottom.
+      const chat = nav.querySelector('a[href="/i/chat"]');
+      holder.remove();
+      await settle(() => tapped(chat));
+      const dock = document.createElement("div");
+      dock.style.cssText = "position:fixed;inset:auto 0 0;height:0;pointer-events:none";
+      dock.innerHTML = `
+        <div style="position:absolute;inset:auto 0 0;transform:translateY(0)">
+          <aside aria-label="Compose a post">
+            <div data-testid="FloatingActionButtonBase" style="position:relative;bottom:22px;width:62px;margin:0 22px 0 auto">
+              <a href="/compose/post" data-testid="FloatingActionButtons_Tweet_Button" aria-label="Compose a post"
+                 style="position:relative;width:62px;height:62px;pointer-events:auto"><svg></svg></a>
+            </div>
+          </aside>
+        </div>`;
+      holder = dock.firstElementChild;
+      fab = dock.querySelector("a");
+      const drawer = dock.querySelector("aside").cloneNode(true);
+      drawer.style.cssText = "position:fixed;bottom:0;left:0;width:150px";
+      drawer.insertAdjacentHTML("afterbegin", '<a href="/bookmarks">Bookmarks</a>');
+      document.body.prepend(drawer);
+      bar.before(dock);
+      await settle(raised);
+      check(near(rect(fab).bottom, rect(nav).top - 16) && tapped(fab),
+        "Compose in a separate aside should clear the tabs and receive taps");
+      check(tapped(chat), "Compose should not cover Chat");
+      check(near(rect(drawer.querySelector('a[href="/compose/post"]')).width, 62), "a sidebar compose link moved");
+      drawer.remove();
+      scrollTo(0, 220);
+      await settle(lowered);
+      hidden();
+      scrollTo(0, 0);
+      await settle(raised);
+      shown();
+      check(tapped(chat), "Chat should stay tappable after Compose returns");
+      const fit = window[Symbol.for("dev.kosumi.xen.navigation")];
+      const inset = innerHeight - bottom();
+      fit.setInsets(inset, true);
+      await settle();
+      check(!tapped(fab) && !tapped(chat), "keyboard should hide both bottom controls");
+      fit.setInsets(inset, false);
+      await settle(raised);
+      check(raised() && tapped(fab) && tapped(chat), "both controls should return when the keyboard closes");
     }
     result.textContent = "PASS · " + count + " navigation checks";
     result.style.background = "#006841";

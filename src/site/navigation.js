@@ -6,14 +6,17 @@ function fitMobileNavigation(css) {
 
   const phone = matchMedia("(max-width: 511.98px)");
   const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|jf\/onboarding\/web|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
-  const outside = 'aside,article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
+  const excluded = 'article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
+  const outside = 'aside,' + excluded;
   const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
   const timelines = '[role="tablist"],[data-pinned-timeline]';
   const header = pageHeader + ',' + timelines;
   const navigation = 'nav,[role="navigation"]';
   const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
   const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
-  const composeButton = 'button[data-compose-fab="true"],[data-testid="FloatingActionButtons_Tweet_Button"]';
+  const tweetButton = '[data-testid="FloatingActionButtons_Tweet_Button"]';
+  const composeButton = 'button[data-compose-fab="true"],' + tweetButton;
+  const actions = 'button,a,input,[role="button"],[role="link"]';
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
@@ -27,13 +30,14 @@ function fitMobileNavigation(css) {
   }
 
   function controlsOnly(node) {
-    if (node.querySelector(primary + ',article,dialog,aside,form,[role="dialog"],[role="menu"]')) return false;
+    if (node.querySelector(primary + ',article,dialog,form,[role="dialog"],[role="menu"]')) return false;
     // A fixed Home header can be mounted next to both bottom controls.
     // Keep the shared parent free of transforms even after it arrives.
     const top = document.documentElement.hasAttribute("data-xen-home") && node.querySelector(pageHeader);
     const masthead = top && top.querySelector(timelines) ? top : null;
-    return Array.from(node.querySelectorAll(header + ',button,a,input,[role="button"]'))
-      .every(el => nav.contains(el) || fab?.contains(el) || masthead?.contains(el));
+    const composeAside = fab?.closest("aside");
+    return Array.from(node.querySelectorAll(header + ',aside,' + actions))
+      .every(el => el === composeAside || nav.contains(el) || fab?.contains(el) || masthead?.contains(el));
   }
 
   // Only the actual tab strip and button get transforms and blur. Either
@@ -65,7 +69,13 @@ function fitMobileNavigation(css) {
   }
 
   function floating(node) {
-    if (node.closest(outside + ',nav,header') || !node.querySelector("svg")) return false;
+    if (node.closest(excluded + ',nav,header') || !node.querySelector("svg")) return false;
+    // X also mounts the floating link in a dedicated aside. Its animated
+    // parent must be cleared too, or it anchors Compose behind the tabs.
+    const aside = node.closest("aside");
+    if (aside && (!node.matches('aside [data-testid="FloatingActionButtonBase"] ' + tweetButton) ||
+        aside.parentElement.closest("aside") ||
+        Array.from(aside.querySelectorAll(actions)).some(el => !node.contains(el)))) return false;
     const rect = node.getBoundingClientRect();
     if (rect.width < 36 || rect.width > 96 || rect.height < 36 || rect.height > 96 ||
         rect.bottom < innerHeight - 200 || rect.top >= innerHeight) return false;

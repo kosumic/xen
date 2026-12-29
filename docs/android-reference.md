@@ -23,6 +23,29 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Compose and Home startup in Xen 0.6.16
+
+On a Pixel 9 Pro at 960 × 2142, X put its compose link inside a dedicated `aside` in a translated container. Xen 0.6.15 treated every `aside` as a sidebar and left the pencil at y = 1953–2094 while the tabs moved. Direct Messages occupied y = 1962–2088. The [navigation code](../src/site/navigation.js) now recognizes X’s floating button inside its own container and removes the parent translation. An aside with other actions keeps its original layout.
+
+With 0.6.16 on the same phone, the **+** occupied y = 1800–1926, leaving 36 px above the tabs. In an Android 16 WebView test using the same layout, the old button’s center activated Chat. With the fix, taps on **+** and Chat each reached the intended control. Both hid when the Android keyboard opened and returned when it closed.
+
+The [navigation fixture](../tests/navigation.html) passed 158 checks at 960 × 2142 in dark mode with 1.3× text and 152 checks at 810 × 1800 in light mode with 1.6× text. The wide-screen check at 1280 × 2200 kept the website’s original controls.
+
+### Time to live posts
+
+Two cold starts on the Pixel used the same temporary timing build and website session. The second start kept WebView’s cache. Times below are seconds since the website navigation began, measured with the browser performance clock. The first post time is the first sample with an article in Home.
+
+| Milestone | First launch | Next launch |
+| --- | ---: | ---: |
+| Home document received | 0.04 | 0.30 |
+| Bottom tabs present | 15.5 | 2.4 |
+| First post present | 77.6 | 7.1 |
+| Page load event finished | 101.9 | 4.3 |
+
+On the slower launch, three scripts from X’s static asset host took 30, 62 and 87 seconds to load. Most of that time was spent receiving data. On the next launch WebView reused cached scripts. The two runs illustrate how much startup can vary with resource delivery. They do not measure a speedup from the compose fix.
+
+In a separate emulator check, a local page supplied posts after 12.5 seconds. The first screen capture showing live posts completed within 0.41 seconds of the page signalling their insertion. With a separate resource held open for 23 seconds, the live posts also replaced the saved list before that resource finished. [Startup detection](../src/site/ready.js) watches for usable content independently of the page load event.
+
 ## Reposted videos in Xen 0.6.15
 
 Three live reposts on a phone-sized Home page in desktop Chrome started muted and paused after 1.05, 0.24 and 0.28 seconds. A portrait video also paused before its playback clock advanced. The media had loaded. Xen treated each interruption as a deliberate pause.

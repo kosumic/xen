@@ -22,7 +22,9 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 
 Read Home normally to fill the cache. When you pause scrolling, Xen saves eligible posts that X has already displayed, including text and small thumbnails of fully visible avatars and photos. The last screen of posts comes first. As you read, Xen keeps up to 30 recent posts from the last recognized Home tab. Some posts may only have text or a media label. Xen makes no separate requests for posts, photos or videos.
 
-You can scroll cached posts as soon as they appear. Tap a post or thumbnail to open the original on x.com when connected. Replies, likes, new posts and video playback require the live site. The website takes over as soon as posts or a prompt appear. After a scroll, Xen tries to keep the same post in view when X has already loaded it. A different feed may start at a different position. A progress line appears after two seconds and **Reload** becomes available after eight seconds.
+You can scroll cached posts as soon as they appear. Tap a post or thumbnail to open the original on x.com when connected. Replies, likes, new posts and video playback require the live site. The website takes over as soon as posts or a prompt appear. After a scroll, Xen tries to keep the same post in view when X has already loaded it. A different feed may start at a different position.
+
+A progress line appears after two seconds. **Reload** becomes available after eight seconds and starts a new page request. If X is still downloading its scripts, you can keep reading while the current load finishes. [Cold-start measurements](docs/android-reference.md#time-to-live-posts) show how the time to live posts can vary between visits.
 
 When Android reports that you’re offline, Home opens from the cache and refreshes when you reconnect. If a page load fails, **Try again** retries it and **Close** reveals the error screen.
 

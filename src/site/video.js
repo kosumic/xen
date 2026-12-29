@@ -26,8 +26,8 @@ function keepInlineVideoPlaying() {
     return video.closest(post) || video.closest(player);
   }
 
-  function visible(video, owner, rect = video.getBoundingClientRect()) {
-    if (!owner || video.closest(overlay) || video.ended || video.error) return false;
+  function visible(video, owner, rect = video.getBoundingClientRect(), replay = false) {
+    if (!owner || video.closest(overlay) || (video.ended && !replay) || video.error) return false;
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
     if (right <= left || bottom <= top ||

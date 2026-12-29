@@ -19,13 +19,31 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
 | Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
 | Reading and posting | Dedicated activities handle profiles, post detail, search filters, bookmarks, drafts, composition and image editing. | Use the corresponding website screens when available. Native draft storage and photo editing can differ. |
-| Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play inline videos muted through WebView, with a speaker to control sound. Xen has no independent background player or offline video library. |
+| Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play inline videos muted through WebView, with a countdown and a speaker to control sound. Xen has no independent background player or offline video library. |
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Remaining time in Xen 0.6.12
+
+In the Android package above, `av_autoplay_badge` places the duration at the bottom start of the video with an 8 dp inset. `MixedMediaTextBadge` uses bold white text with 4.5 dp horizontal padding and 2 dp vertical padding. The background is 50% black with 4 dp corners. At the Pixel’s screen width, the text size resolves to 12 sp.
+
+Xen positions the countdown at the bottom left and keeps the speaker at the bottom right. The countdown follows the inline player’s current time, including pauses for buffering, seeks and loops. It accepts no taps. A pause restores the page’s controls. Xen skips its own timer for streams without a known duration, recognized GIF and LIVE labels, built-in controls and existing interactive time badges.
+
+Android WebView reported a four-second test MP4 as 4.017 seconds. Rounding the displayed duration to tenths removed a brief `0:05` on repeat. In all 440 frames of the final emulator recording, the badge remained visible through the loops, two speaker taps and a short swipe. On a 360 dp wide display at 1.6× text size, a separate test counted from `1:00:02` through `59:59`. These checks used generated media on a local page.
+
+## Short videos in Xen 0.6.11
+
+[X documents separate autoplay settings for its website and apps, and a 60-second limit for looping](https://help.x.com/en/using-x/x-videos). Xen uses the website. Tapping a poster can open the viewer or the post, so Xen only starts an inline player once the page supplies its media.
+
+On a generated Android timeline, 0.6.10 showed the same center Play icon and `0:04` badge in several cases. A visible player with a separate accessibility control stayed at zero. A clip that the page briefly started and paused during loading also stayed at zero. A third clip reached the end and stopped. The same badges could even remain over a moving clip. A screenshot alone cannot distinguish these cases.
+
+In 0.6.11, the [timeline player](../src/site/autoplay.js) checks the visible player and waits for playback to advance before fading recognized poster controls. It loops short clips whether the site or Xen started playback. Pausing restores the controls. A still image, a refused start or a page waiting for media keeps Play available.
+
+In the Android 16 emulator, the four-second MP4 started muted and completed four loops with one start and zero post opens. The speaker enabled Android audio through a loop and muted it again. A 61-second clip stopped after seeking near its end. With Android Data Saver enabled on simulated cellular, the test poster kept Play until Data Saver was switched off. These [playback checks](../tests/autoplay.html) and generated posts used local media. The signed-in website can serve a different player or only an image.
+
 ## Timeline video in Xen 0.6.10
 
-The Android package above defines a 24 dp timeline audio button with a 14 dp icon, a 12 dp side margin and an 8 dp bottom margin. Its background is 50% black. X also ships a separate duration badge layout. Xen follows the reported speaker-only layout. The visible circle has a 48 dp tap target that stays inside the video.
+The Android package above defines a 24 dp timeline audio button with a 14 dp icon, a 12 dp side margin and an 8 dp bottom margin. Its background is 50% black. X also ships a separate duration badge layout. Xen 0.6.10 added only the speaker. The visible circle has a 48 dp tap target that stays inside the video.
 
 In Xen 0.6.9 [swipe recovery](../src/site/video.js) required a clip to be playing when the gesture started. [Timeline playback](../src/site/autoplay.js) now waits 180 ms after scrolling settles and checks that at least 60% of the clip is visible, counting at most one viewport of its height. An existing player takes priority. Otherwise Xen selects the eligible player nearest the center. When that player moves out of view Xen pauses playback it started. A newly selected clip starts muted.
 

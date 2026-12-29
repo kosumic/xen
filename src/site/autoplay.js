@@ -3,9 +3,10 @@
 function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive}) {
   const tried = new WeakMap();
   const speaker = inlineSoundButton();
+  const badges = inlineVideoBadges();
   const audio = document.getElementsByTagName("audio");
   const sheets = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
-  let allowed = false, focused = true, managed, scheduled, timer, frame;
+  let allowed = false, focused = true, managed, looping, scheduled, timer, frame;
 
   function source(video) {
     // Android can retain currentSrc after a recycled post clears its
@@ -15,8 +16,10 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     return video.querySelector('source[src]:not([src=""])')?.src;
   }
 
-  function rendered(node, r = node.getBoundingClientRect()) {
-    if (node.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+  function rendered(node, r = node.getBoundingClientRect(), surface = node) {
+    // X can use a separate accessible control over the video pixels.
+    // Keep respecting hidden posts, duplicate players and modal content.
+    if (node.closest('[hidden],[inert]') || surface.closest('[aria-hidden="true"]')) return false;
     return r.width > 1 && r.height > 1 && r.top < innerHeight && r.bottom > 0 &&
       r.left < innerWidth && r.right > 0 && getComputedStyle(node).visibility === "visible" &&
       (!node.checkVisibility || node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
@@ -39,9 +42,12 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     const box = video.getBoundingClientRect();
     if (box.width < 112 || box.height < 70 || box.bottom <= 0 || box.top >= innerHeight) return;
     const owner = ownerOf(video), src = source(video);
+    const surface = video.closest('[data-testid="videoComponent"]') || video.closest(player) || video;
+    // A short preview may finish before the live timeline is uncovered.
+    const replay = video.ended && shortClip(video) && tried.get(video) !== src;
     if (!src || !owner?.matches(post) || video.closest("aside,nav,[aria-busy=true]") ||
-        !rendered(video, box) || !visible(video, owner, box)) return;
-    return {video, owner, src, box};
+        !rendered(video, box, surface) || !visible(video, owner, box, replay)) return;
+    return {video, owner, src, box, surface};
   }
 
   function same(a, b) {
@@ -55,11 +61,11 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
 
   // Stop only playback we initiated. A clip we paused for leaving the
   // viewport can play again on return. A person pressing Pause wins.
-  function stop() {
+  function stop(transfer = false) {
     if (!managed) return;
     const {video, src} = managed;
     managed = null;
-    if (source(video) !== src || video.paused || video.ended) return;
+    if (transfer || source(video) !== src || video.paused || video.ended) return;
     video.pause();
     tried.delete(video);
   }
@@ -67,9 +73,28 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   function clear() {
     unschedule();
     // Ownership passes to the viewer when the user expands a video.
-    if (document.fullscreenElement || document.pictureInPictureElement) managed = null;
-    stop();
+    stop(!!(document.fullscreenElement || document.pictureInPictureElement));
+    updateLoop();
     speaker.hide();
+    badges.clear();
+  }
+
+  function shortClip(video) {
+    return !video.srcObject && video.duration > 0 && video.duration <= 60;
+  }
+
+  // Either X or Xen may have started the visible clip. Use the media
+  // element's loop, and undo only changes made here on pause or handoff.
+  function updateLoop(video) {
+    const repeat = video && !video.paused && shortClip(video) && allowed && !navigator.connection?.saveData;
+    if (looping && (!repeat || video !== looping)) {
+      looping.loop = false;
+      looping = null;
+    }
+    if (repeat && !looping && !video.loop) {
+      video.loop = true;
+      looping = video;
+    }
   }
 
   function start(item) {
@@ -80,10 +105,11 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     video.playsInline = true;
     video.play().catch(() => {
       if (managed === item) {
-        managed = null;
+        stop(true);
         refresh();
       }
     });
+    updateLoop(video);
   }
 
   function update(settled) {
@@ -96,7 +122,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     for (const video of videos) {
       const item = candidate(video);
       if (!item) {
-        if (!video.paused && video !== managed?.video) busy = true;
+        if (!video.paused && video !== managed?.video && (!video.muted || video.srcObject)) busy = true;
         continue;
       }
       const {top, height} = item.box;
@@ -111,10 +137,15 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (managed && !same(managed, best)) stop();
 
     const {video, src} = best;
+    updateLoop(video);
     speaker.show(best, rendered);
+    badges.update(best, rendered);
     // A stream, a prior play attempt, a manual pause or a browser refusal
     // needs an explicit user action. Never retry in an observer loop.
-    if (!video.paused) tried.set(video, src);
+    if (!video.paused) {
+      if (!video.muted || video.currentTime > 0) tried.set(video, src);
+      return unschedule();
+    }
     if (busy || !allowed || navigator.connection?.saveData || video.srcObject ||
         video.seeking || tried.get(video) === src) return unschedule();
     if (same(best, settled)) {
@@ -127,8 +158,12 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     }
   }
 
+  function hasMedia() {
+    return videos.length || managed || looping || speaker.video || badges.active;
+  }
+
   function refresh() {
-    if (!frame && (videos.length || managed || speaker.video)) {
+    if (!frame && hasMedia()) {
       frame = requestAnimationFrame(() => { frame = 0; update(); });
     }
   }
@@ -138,9 +173,16 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     refresh();
   }, passive);
   document.addEventListener("play", ({target}) => {
-    if (target.tagName === "VIDEO" && !target.paused) tried.set(target, source(target));
+    // Don't count a muted start at zero while the page prepares its poster
+    // as a previous attempt to play the clip.
+    if (target.tagName === "VIDEO" && !target.paused && available() &&
+        (!target.muted || target.currentTime > 0)) tried.set(target, source(target));
     if (managed && target !== managed.video) stop();
     refresh();
+  }, passive);
+  document.addEventListener("timeupdate", ({target}) => {
+    badges.tick(target);
+    if (target === badges.waiting && target.currentTime > 0) refresh();
   }, passive);
   for (const name of ["loadstart", "loadedmetadata", "canplay", "playing", "pause", "volumechange",
       "ended", "emptied", "error", "seeked", "durationchange", "fullscreenchange",
@@ -167,29 +209,37 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   window.addEventListener("pageshow", enter);
 
   // X recycles cells, swaps sources and mounts controls asynchronously.
-  // Ignore counter/text changes and our own speaker.
-  const relevant = "video,audio,source,button,[role=button]," + sheets;
+  // Ignore counter/text changes and our own overlays.
+  const relevant = "video,audio,source,button,[role=button],[role=timer],[data-testid=videoDuration]," + sheets;
   new MutationObserver(changes => {
-    if (frame || (!videos.length && !managed && !speaker.video)) return;
+    if (frame || !hasMedia()) return;
     for (const change of changes) {
       if (change.type === "attributes") {
         const el = change.target;
         if (el.closest("[data-xen-player]")) continue;
         if (change.attributeName === "open" || change.attributeName === "aria-modal") return refresh();
+        if (change.attributeName === "aria-label" || change.attributeName === "data-testid" || change.attributeName === "role") {
+          if (el.closest(player) || el.hasAttribute("data-xen-badge")) return refresh();
+          continue;
+        }
         if (!el.matches(relevant) && el !== document.documentElement &&
             !el.closest(player) && !el.querySelector("video")) continue;
         return refresh();
       }
+      // A player can mount its timestamp or reuse it for a GIF or LIVE label.
+      const inPlayer = change.target.closest?.(player);
+      if (inPlayer && change.target.matches("span,[data-xen-badge]")) return refresh();
       for (const nodes of [change.addedNodes, change.removedNodes]) {
         for (const node of nodes) {
           if (node.nodeType === 1 && !node.hasAttribute("data-xen-player") &&
-              (node.matches(relevant) || node.querySelector(relevant))) return refresh();
+              (node.matches(relevant) || node.querySelector(relevant) ||
+               (inPlayer && (node.matches("span") || node.querySelector("span"))))) return refresh();
         }
       }
     }
   }).observe(document, {subtree:true, childList:true, attributeFilter:[
     "style","src","controls","aria-modal","hidden","inert","aria-hidden","aria-busy","open",
-    "data-xen-keyboard","data-xen-nav"
+    "aria-label","data-testid","role","data-xen-keyboard","data-xen-nav"
   ]});
   navigator.connection?.addEventListener("change", refresh);
   refresh();
@@ -203,18 +253,148 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   };
 }
 
+// An action covering the whole player still allows overlays. A smaller
+// control in the same corner must remain visible and usable.
+function inlineVideoControl(hit, box, rendered) {
+  const el = hit.closest("button,a,[role=button],[role=link]");
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width < box.width * .9 && rendered(el, rect);
+}
+
+// Both corners scroll with the feed, outside the clickable post. A fixed
+// overlay updated in JavaScript can trail WebView's compositor during a fling.
+function inlineVideoAnchor(element, edge, inset = 0) {
+  let x = 0, y = 0;
+  element.setAttribute("data-xen-player", "");
+  return (owner, box) => {
+    const feed = owner.closest('main,[role="main"],[data-testid="primaryColumn"]') || document.body;
+    if (element.parentElement !== feed) feed.append(element);
+    const r = element.getBoundingClientRect();
+    const dx = Math.round(box[edge] - r[edge] + inset);
+    const dy = Math.round(box.bottom - r.bottom - inset);
+    if (dx || dy) {
+      x += dx;
+      y += dy;
+      element.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+    }
+  };
+}
+
+// Keep the page's own controls on pause. During playback, replace a passive
+// poster duration with the time left and fade a leftover center Play icon.
+function inlineVideoBadges() {
+  const marked = new Set();
+  const style = document.createElement("style");
+  style.textContent = "[data-xen-badge]:not(:focus-visible) { opacity: 0 !important }";
+  const timer = document.createElement("span");
+  const place = inlineVideoAnchor(timer, "left", 8);
+  timer.setAttribute("role", "timer");
+  timer.setAttribute("aria-label", "Time remaining");
+  timer.style.cssText = "position:absolute;left:0;top:0;z-index:15;pointer-events:none;user-select:none;" +
+    "background:rgba(0,0,0,.5);color:white;border-radius:4px;padding:2px 4.5px;box-sizing:border-box;" +
+    "font:700 clamp(11px,3vw,12px)/1.2 system-ui,sans-serif;font-variant-numeric:tabular-nums;" +
+    "direction:ltr;white-space:nowrap;min-height:18px";
+  let waiting, timed;
+
+  // Media time follows buffering, seeks, playback speed and loops. Update
+  // just the text on a second boundary without rescanning the timeline.
+  function tick(video) {
+    if (video !== timed || video.paused || video.ended || !Number.isFinite(video.duration)) return;
+    // WebView can report 4.017 s for a four-second clip. Normalize the
+    // displayed duration to tenths so a loop doesn't briefly show 0:05.
+    const duration = Math.round(video.duration * 10) / 10;
+    const left = Math.max(1, Math.ceil(duration - video.currentTime));
+    const hours = Math.floor(left / 3600);
+    const minutes = Math.floor(left / 60) % 60;
+    const two = n => String(n).padStart(2, "0");
+    const label = (hours ? hours + ":" + two(minutes) : minutes) + ":" + two(left % 60);
+    if (timer.textContent !== label) timer.textContent = label;
+  }
+
+  function clear() {
+    waiting = timed = null;
+    timer.remove();
+    for (const el of marked) el.removeAttribute("data-xen-badge");
+    marked.clear();
+  }
+
+  function update({video, surface, owner, box}, rendered) {
+    if (video.paused || video.ended || video.error ||
+        video.srcObject || video.controls || video.readyState < 2) return clear();
+    if (video.currentTime <= 0 && timed !== video) {
+      clear();
+      waiting = video;
+      return;
+    }
+    waiting = null;
+    const next = new Set();
+    const durations = [];
+    const hit = document.elementFromPoint(box.left + 24, box.bottom - 17);
+    let showTime = Number.isFinite(video.duration) && video.duration > 0 && owner.contains(hit) &&
+      !inlineVideoControl(hit, box, rendered);
+    const root = surface === video ? video.parentElement : surface;
+    const duration = '[role="timer"],[data-testid="videoDuration" i]';
+    for (const el of root.querySelectorAll('button,[role="button"],[data-testid="playButton" i],span,' + duration)) {
+      if (el.contains(video)) continue;
+      // A copy of an old poster badge can be a new, active site control.
+      if (el.hasAttribute("data-xen-badge") && !marked.has(el)) el.removeAttribute("data-xen-badge");
+      const label = el.getAttribute("aria-label") || "";
+      const play = /^(?:play(?: video)?|播放(?:视频|影片)?)$/i.test(label) ||
+        (!label && el.matches('[data-testid="playButton" i]'));
+      const text = !el.childElementCount && el.matches("span") ? el.textContent.trim() : "";
+      const status = /^(?:GIF|LIVE|直播中?)$/i.test(text) || el.matches('[role="timer"]');
+      if (!play && !status && !el.matches(duration) && !/^(?:\d+:)?\d{1,2}:\d{2}$/.test(text)) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.left < box.left - 1 || r.right > box.right + 1 ||
+          r.top < box.top - 1 || r.bottom > box.bottom + 1) continue;
+      if (play) {
+        if (el.closest("a,form,[role=link]") || r.width > 96 || r.height > 96 ||
+            Math.abs(r.left + r.width/2 - box.left - box.width/2) > 18 ||
+            Math.abs(r.top + r.height/2 - box.top - box.height/2) > 18) continue;
+        next.add(el);
+      } else if (r.left - box.left <= 36 && box.bottom - r.bottom <= 36 && r.height <= 44) {
+        if (status || inlineVideoControl(el, box, rendered)) {
+          if (marked.has(el) || rendered(el, r)) showTime = false;
+        } else durations.push(el);
+      }
+    }
+    if (showTime) {
+      timed = video;
+      tick(video);
+      place(owner, box);
+      for (const el of durations) next.add(el);
+    } else {
+      timed = null;
+      timer.remove();
+    }
+    for (const el of marked) {
+      if (!next.has(el)) {
+        el.removeAttribute("data-xen-badge");
+        marked.delete(el);
+      }
+    }
+    if (next.size && !style.isConnected) document.head.append(style);
+    for (const el of next) {
+      if (!marked.has(el)) el.setAttribute("data-xen-badge", "");
+      marked.add(el);
+    }
+  }
+  return { get waiting() { return waiting; }, get active() { return !!(timed || waiting || marked.size); }, tick, update, clear };
+}
+
 // Keep the speaker outside React's clickable post. An audio tap must not
 // follow the post link, open the viewer or toggle playback.
 function inlineSoundButton() {
   const sound = document.createElement("button");
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   const path = document.createElementNS(icon.namespaceURI, "path");
-  let selected, x = 0, y = 0;
+  const place = inlineVideoAnchor(sound, "right");
+  let selected;
 
   // 24 dp circle, inset 12 dp from the side and 8 dp from the bottom.
   // The whole 48 dp tap target stays inside the video.
   sound.type = "button";
-  sound.setAttribute("data-xen-player", "");
   sound.style.cssText = "position:absolute;left:0;top:0;z-index:15;margin:0;border:0;box-sizing:border-box;" +
     "width:48px;height:48px;padding:16px 12px 8px;background:transparent;cursor:pointer;touch-action:manipulation";
   icon.style.cssText = "display:block;width:24px;height:24px;padding:5px;box-sizing:border-box;" +
@@ -251,34 +431,13 @@ function inlineSoundButton() {
     selected = null;
   }
 
-  function place(video, owner, box) {
-    // Scroll with the content, outside the clickable post. A fixed overlay
-    // updated in JavaScript can trail WebView's compositor during a fling.
-    if (selected !== video || !sound.isConnected) {
-      selected = video;
-      const feed = owner.closest('main,[role="main"],[data-testid="primaryColumn"]');
-      (feed || document.body).append(sound);
-    }
-    // Measure both rectangles in viewport coordinates. Only layout shifts
-    // require repositioning, including when X translates a recycled cell.
-    const r = sound.getBoundingClientRect();
-    const dx = Math.round(box.right - r.right), dy = Math.round(box.bottom - r.bottom);
-    if (dx || dy) {
-      x += dx;
-      y += dy;
-      sound.style.transform = "translate3d(" + x + "px," + y + "px,0)";
-    }
-    updateIcon();
-  }
-
   function show({video, owner, box}, rendered) {
     if (video.paused || video.controls || video.srcObject || video.readyState < 2) return hide();
     // Don't cover a post action or the tab bar. A full-width click surface
     // belongs to the player, even when X puts it next to the video node.
     const hit = document.elementsFromPoint(box.right - 24, box.bottom - 20).find(el => !sound.contains(el));
     if (!hit || !owner.contains(hit)) return hide();
-    const control = hit.closest("button,a,[role=button]");
-    if (control && control.getBoundingClientRect().width < box.width * .9 && rendered(control)) return hide();
+    if (inlineVideoControl(hit, box, rendered)) return hide();
 
     // Prefer X's own audio button, including one in a different corner.
     const toggle = '[data-testid="volumeButton" i],[data-testid="muteButton" i]';
@@ -289,7 +448,9 @@ function inlineSoundButton() {
       if (r.top < box.bottom && r.bottom > box.top && r.left < box.right && r.right > box.left &&
           rendered(el, r)) return hide();
     }
-    place(video, owner, box);
+    selected = video;
+    place(owner, box);
+    updateIcon();
   }
   return {get video() { return selected; }, show, hide};
 }

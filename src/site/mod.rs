@@ -32,7 +32,11 @@ const SLOW_START_SECONDS: u8 = 8;
 
 // Android can finish the document while X is still showing its logo. Ask
 // only whether interactive UI is visible, never for text or form values.
-const CHECK_READY: &str = include_str!("ready.js");
+const CHECK_READY: &str = concat!(
+    "(() => { if (window.top !== window || location.origin !== 'https://x.com') return;\n",
+    include_str!("ready.js"),
+    "\nwatchStartup(() => window.nsh.postMessage('xen:ready')); })();"
+);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -91,19 +95,48 @@ impl Browser {
             dismiss_keyboard();
             return true;
         }
-        // Do not take the user back through a sign-in form from Home.
-        match self.page.get() {
-            Some(Page::Other | Page::Sensitive | Page::Accounts) => {}
-            Some(Page::Login) if login::saved() => {}
-            _ => return false,
-        }
-        if self.back_available.get() {
+        if !login::saved() {
+            // Let Android close a public login form on Back.
+            if !self.back_available.get()
+                || !matches!(
+                    self.page.get(),
+                    Some(Page::Other | Page::Sensitive | Page::Accounts)
+                )
+            {
+                return false;
+            }
             self.view.go_back();
-        } else if login::saved() {
-            self.load(login::HOME);
-        } else {
-            return false;
+            return true;
         }
+        let Some(node) = self.view.node() else {
+            return false;
+        };
+        self.owner.run(|| {
+            spawn(async move {
+                // A post can open and receive Back between two URL checks.
+                // Resolve both the route and history at the time of the press.
+                let status = login::page_status(node).await;
+                if self.view.node() != Some(node) || !login::saved() {
+                    return;
+                }
+                let page = status
+                    .as_ref()
+                    .and_then(|s| s.page)
+                    .or_else(|| self.page.get());
+                if matches!(page, Some(Page::Home) | None) {
+                    // Keep the timeline (including a pending Home load) and
+                    // never walk backward through login history from it.
+                    #[cfg(any(target_os = "android", test))]
+                    if let Err(message) = login::leave_home().await {
+                        self.notify(message);
+                    }
+                } else if status.map_or_else(|| self.back_available.get(), |s| s.can_go_back) {
+                    self.view.go_back();
+                } else {
+                    self.load(login::HOME);
+                }
+            })
+        });
         true
     }
 

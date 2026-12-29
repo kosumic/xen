@@ -15,6 +15,7 @@ struct WebView {
     url: &'static str,
     protected: bool,
     preview: bool,
+    backgrounded: bool,
 }
 
 pub(super) fn saved_preview() -> Option<nsh_core::element::ImageSrc> {
@@ -34,6 +35,11 @@ pub(super) async fn secure(enabled: bool) -> login::Result<()> {
 
 fn protected() -> bool {
     CURRENT.with_borrow(|view| view.lock().unwrap().protected)
+}
+
+pub(super) async fn leave_home() -> login::Result<()> {
+    CURRENT.with_borrow(|view| view.lock().unwrap().backgrounded = true);
+    Ok(())
 }
 
 pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
@@ -75,6 +81,7 @@ fn launch(
         url: if preview { login::HOME } else { login::LOGIN },
         protected: false,
         preview,
+        backgrounded: false,
     }));
     CURRENT.set(view.clone());
     let clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
@@ -94,6 +101,27 @@ fn launch(
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:x.com")?;
     Ok((app, network))
+}
+
+#[test]
+fn back_follows_the_visible_page_even_during_fast_in_page_navigation() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, true)?;
+    let original = app.screen().id("id:x.com")?;
+    controls_appear(&mut app)?;
+    let post = "https://x.com/lee/status/42";
+    for (from, to, should_leave) in [(login::HOME, post, false), (post, login::HOME, true)] {
+        navigate(&mut app, from)?;
+        // A history-only change immediately followed by Back. No WebView
+        // navigation callback or polling interval in between.
+        CURRENT.with_borrow(|view| view.lock().unwrap().url = to);
+        app.back()?;
+        app.wait(Duration::from_millis(100))?;
+        let left = CURRENT.with_borrow(|view| view.lock().unwrap().backgrounded);
+        assert_eq!(left, should_leave, "Back from {to}");
+        assert_eq!(app.screen().id("id:x.com")?, original);
+    }
+    Ok(())
 }
 
 #[test]

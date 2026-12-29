@@ -1,0 +1,90 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; script-src 'self' 'unsafe-inline'">
+<title>Xen startup checks</title>
+<style>
+  :root {color-scheme:light dark;font:16px/1.4 system-ui}
+  body {margin:0 auto;max-width:40em}
+  #result {margin:0;padding:1em;color:white;background:#145b91}
+  #result.pass {background:#006841}
+  #result.fail {background:#af2020}
+</style>
+<p id="result">Checking startup…</p>
+<main></main>
+<script src="../src/site/ready.js"></script>
+<script>
+(async () => {
+  const result = document.querySelector("#result");
+  const main = document.querySelector("main");
+  const original = location.href;
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  let checks = 0;
+  function expect(ok, message) {
+    if (!ok) throw Error(message);
+    checks++;
+  }
+
+  // Simulate the interval after the site's navigation is up but before
+  // anything in the timeline is readable. Only the fixture owns this page.
+  const loading = `
+    <header><button>Profile</button><button>Settings</button></header>
+    <div role="tablist"><button role="tab">For you</button><button role="tab">Following</button></div>
+    <nav><a href="/home">Home</a></nav>
+    <button data-compose-fab="true">Post</button><button disabled>Next</button>
+    <div role="progressbar">Loading…</div>
+    <article aria-busy="true">Loading post…</article>
+    <div role="alert" style="height:1px;width:1px;overflow:hidden">Status</div>
+    <article style="position:fixed;top:110vh">Offscreen post</article>
+    <article hidden>Hidden placement</article>
+    <div hidden><input><div role="dialog">Hidden prompt</div></div>`;
+
+  try {
+    if (!/^https?:$/.test(location.protocol)) throw Error("Serve this fixture on localhost.");
+    history.replaceState({}, "", "/home");
+    for (const [name, content] of [
+      ["post", '<article data-testid="tweet">A visible post</article>'],
+      ["empty timeline", '<div data-testid="emptyState">No posts</div>'],
+      ["retry", '<button>Try again</button>'],
+      ["alert", '<div role="alert">Couldn’t load</div>'],
+      ["verification", '<input placeholder="Verification">'],
+      ["account prompt", '<aside role="dialog">Account check</aside>'],
+      ["menu", '<aside role="menu">Choose an account</aside>']
+    ]) {
+      let revealed = 0;
+      const ready = () => revealed++;
+      main.innerHTML = "<div>Logo</div>";
+      watchStartup(ready);
+      main.innerHTML = loading;
+      await paint();
+      watchStartup(ready);
+      expect(!revealed, "A loading timeline displaced Saved Home before " + name);
+      main.insertAdjacentHTML("afterbegin", content);
+      await paint();
+      expect(revealed === 1, "Missed " + name);
+      main.insertAdjacentHTML("afterbegin", "<article>More posts</article>");
+      await paint();
+      expect(revealed === 1, "Repeated handoff after " + name);
+    }
+
+    history.replaceState({}, "", "/i/flow/login");
+    let signIn = false;
+    main.innerHTML = "<button>Close</button>";
+    watchStartup(() => signIn = true);
+    await paint();
+    expect(!signIn, "Only the close button was visible");
+    main.insertAdjacentHTML("beforeend", "<button>Continue</button>");
+    await paint();
+    expect(signIn, "Sign-in choices stayed covered");
+    result.textContent = "PASS · " + checks + " checks";
+    result.className = "pass";
+  } catch (error) {
+    result.textContent = "FAIL · " + error.message;
+    result.className = "fail";
+    throw error;
+  } finally {
+    history.replaceState({}, "", original);
+    main.replaceChildren();
+  }
+})();
+</script>

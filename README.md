@@ -8,8 +8,8 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 - To add another account, tap your profile photo at the top left, then **More (⋯) → Add an existing account**. To switch, long-press the photo and choose the other account. These are [X’s mobile web controls](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts). Their availability and appearance depend on X. All accounts in Xen share one website session.
 - On phones, Xen fits recognized bottom tabs into a translucent 56 dp row. The feed continues behind Android’s gesture handle. On Home, scroll down to hide the timeline selector at the top and the tabs at the bottom. Scroll up to bring them back. The blue **+** stays available as you scroll. The bottom controls move out of the way while you type. Xen keeps X’s tap actions and unread badges. Other layouts can still use X’s original controls.
 - If a short swipe interrupts an inline video, Xen tries to resume the same clip while it’s still mostly visible. It can recover during a gentle drag or just after you lift your finger. Tapping Pause takes priority. Videos you paused before scrolling stay paused. The website can still stop playback, replace a video, or require a tap.
-- Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site and exits from Home.
-- After Android closes Xen, **Saved Home** can show your last eligible Home screen while the live page loads. It’s read-only. Choose **Show live** to dismiss it. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview disappears when X shows controls or leaves Home.
+- Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site. From Home, Back sends Xen to the background so you can return to the same page and scroll position while Android keeps the app alive.
+- After Android closes Xen, **Saved Home** can show your last eligible Home screen while the site loads. It’s read-only. Choose **Show live** to use the page immediately. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview stays up while only the tabs and spinner are visible. It disappears for live posts, recognized empty or error screens, prompts, or navigation away from Home.
 - Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
 - If the site fails to load, reconnect and choose **Try again**. **Clear local session** asks for confirmation before signing out **all accounts in Xen** and removing the preview, cookies and site storage. It leaves other apps and browsers signed in.
 
@@ -59,6 +59,8 @@ nix develop -c ./scripts/package-android.sh --out dist
 [src/lib.rs](src/lib.rs) registers the app. [src/site](src/site) handles the WebView, Android Back, session recovery, load errors and the local filter.
 
 Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
+
+Serve [tests/startup.html](tests/startup.html) and [src/site/ready.js](src/site/ready.js) at their respective paths on localhost to check the switch from Saved Home to the live page. The fixture simulates loading, visible and hidden posts, account prompts, errors and sign-in controls.
 
 Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.
 

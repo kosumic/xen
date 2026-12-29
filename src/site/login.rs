@@ -13,9 +13,9 @@ pub const LOGIN: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 
 #[cfg(target_os = "android")]
-pub(super) use super::android::{page_status, secure};
+pub(super) use super::android::{leave_home, page_status, secure};
 #[cfg(all(not(target_os = "android"), test))]
-pub(super) use super::tests::{page_status, secure};
+pub(super) use super::tests::{leave_home, page_status, secure};
 #[cfg(all(not(target_os = "android"), not(test)))]
 pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
     None

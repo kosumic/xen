@@ -88,7 +88,27 @@ On the emulator, a local site simulated two sessions. In 0.6.4, closing the app 
 
 Android’s [page-finished callback](https://developer.android.com/reference/android/webkit/WebViewClient#onPageFinished(android.webkit.WebView,%20java.lang.String)) can arrive before an interactive screen is visible. On two public sign-in loads, the document finished in about 1–2 seconds and the choices appeared after about 9 seconds. These observations describe an emulator running the public sign-in page. They do not predict a signed-in phone’s load time.
 
-Xen waits for visible controls and keeps the live page mounted behind a labeled preview. The image uses [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and an app-private [cache directory excluded from Auto Backup](https://developer.android.com/identity/data/autobackup). Read the [usage and privacy notes](../README.md#session-privacy) for limitations. Xen retains its own app ID and signing key. The X installer, resources and executable code are separate from Xen’s build.
+Xen keeps the live page mounted behind a labeled preview. The image uses [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and an app-private [cache directory excluded from Auto Backup](https://developer.android.com/identity/data/autobackup). Read the [usage and privacy notes](../README.md#session-privacy) for limitations. Xen retains its own app ID and signing key. The X installer, resources and executable code are separate from Xen’s build.
+
+### Xen 0.6.7 and X 12.19.1
+
+Both signed ARM64 packages ran on the same Android 16 emulator at 960 × 2142, 360 dpi, dark mode and 1.3 font scale. Android translated ARM64 on this host. X opened its public welcome screen in `XLiteActivity`. Xen opened X’s public sign-in page in Android WebView 133. Each app had already run once. The test alternated which app ran first across five pairs of cold starts, each followed by a return from Android Home.
+
+| Signed-out milestone, median of five | Xen 0.6.7 | X 12.19.1 |
+| --- | ---: | ---: |
+| Android first window after force-stop | 393 ms | 736 ms |
+| Continue with Phone detected after force-stop | 3.7 s | 11.6 s |
+| Android brought the existing task back | 28 ms | 27 ms |
+
+Cold starts kept each app’s disk cache. The window times use Android’s `am start -W` TotalTime. A separate UI Automator test checked for the same enabled button in each app at roughly 125 ms intervals plus the cost of the check. Cold button times ranged from 3.4 to 7.0 seconds in Xen and 11.5 to 13.6 seconds in X. These numbers describe the public screen on this emulator. They do not measure a signed-in timeline on a phone.
+
+On a separate fresh install of a timing build, the initial Android window took 1.4 seconds. One website script took 42 seconds to load, and the email field appeared about 73 seconds after launch. A process restart with the cache intact reached that field in 9.7 seconds. Network conditions and emulator activity also varied. A first window, a completed page load and readable posts are different milestones.
+
+#### Returning to Home
+
+With a generated timeline, Back from Home in 0.6.6 could destroy the WebView and request the page again even when the process stayed alive. Xen 0.6.7 checks the current WebView location on Back. From Home it [moves Xen’s root task to the background](https://developer.android.com/reference/android/app/Activity#moveTaskToBack(boolean)). Five returns to the scrolled test page needed zero additional page requests and kept the same visible posts. Android can still reclaim the process. Removing the task from Recents can also require a cold launch.
+
+After a cold launch, tabs and a spinner alone used to dismiss Saved Home. The [startup checks](../tests/startup.html) verify that a visible post, empty state, retry action or prompt can take over. On the emulator, a local page displayed its tabs 1.8 seconds after loading and its posts at 9 seconds. Saved Home stayed visible through that gap. **Show live** gives immediate access to the underlying page. The read-only image cannot provide live scrolling, taps or new posts while X loads.
 
 ## What was checked in Xen 0.6.2
 

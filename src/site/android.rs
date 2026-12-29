@@ -117,6 +117,29 @@ pub(super) async fn secure(enabled: bool) -> Result<()> {
     .map_err(|_| "Android couldn’t update screenshot protection. Try again.")
 }
 
+/// Finishing the activity destroys its WebView even if the process survives.
+/// Move only Xen's own root task. Android can still reclaim it normally.
+pub(super) async fn leave_home() -> Result<()> {
+    on_ui(|env| {
+        let activity = presenting_activity(env)?.ok_or(jni::errors::Error::NullPtr("activity"))?;
+        let moved = env
+            .call_method(
+                activity.as_obj(),
+                "moveTaskToBack",
+                "(Z)Z",
+                &[JValue::Bool(jni::sys::JNI_FALSE)],
+            )?
+            .z()?;
+        if !moved {
+            // If another app owns the task, return to its previous activity.
+            env.call_method(activity.as_obj(), "finish", "()V", &[])?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Couldn’t leave Home. Try again.")
+}
+
 /// Android may perform disk I/O while persisting first-party cookies.
 pub(super) async fn flush() -> Result<()> {
     blocking(|| {

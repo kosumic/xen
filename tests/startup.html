@@ -34,6 +34,8 @@
     <button data-compose-fab="true">Post</button><button disabled>Next</button>
     <div role="progressbar">Loading…</div>
     <article aria-busy="true">Loading post…</article>
+    <div aria-busy="true"><div data-testid="tweet">Placeholder</div></div>
+    <div aria-hidden="true"><article><button>Loading action</button></article></div>
     <div role="alert" style="height:1px;width:1px;overflow:hidden">Status</div>
     <article style="position:fixed;top:110vh">Offscreen post</article>
     <article hidden>Hidden placement</article>
@@ -44,6 +46,7 @@
     history.replaceState({}, "", "/home");
     for (const [name, content] of [
       ["post", '<article data-testid="tweet">A visible post</article>'],
+      ["timeline cell", '<div data-testid="tweet">A post with no article tag</div>'],
       ["empty timeline", '<div data-testid="emptyState">No posts</div>'],
       ["retry", '<button>Try again</button>'],
       ["alert", '<div role="alert">Couldn’t load</div>'],
@@ -53,25 +56,46 @@
       ["menu", '<aside role="menu">Choose an account</aside>']
     ]) {
       let revealed = 0;
-      let canKeepReading;
-      const ready = posts => {
-        canKeepReading = posts;
-        revealed++;
-      };
+      const ready = () => revealed++;
       main.innerHTML = "<div>Logo</div>";
       watchStartup(ready);
       main.innerHTML = loading;
       await paint();
       watchStartup(ready);
-      expect(!revealed, "A loading timeline displaced Saved Home before " + name);
+      expect(!revealed, "A loading timeline displaced cached posts before " + name);
       main.insertAdjacentHTML("afterbegin", content);
       await paint();
       expect(revealed === 1, "Missed " + name);
-      expect(canKeepReading === (name === "post"), "Wrong saved reading behavior for " + name);
       main.insertAdjacentHTML("afterbegin", "<article>More posts</article>");
       await paint();
       expect(revealed === 1, "Repeated handoff after " + name);
     }
+
+    let ready = false;
+    main.innerHTML = '<div data-testid="tweet" aria-busy="true">A post loading in place</div>';
+    watchStartup(() => ready = true);
+    await paint();
+    expect(!ready, "Loading cell displaced the cache");
+    main.firstElementChild.removeAttribute("aria-busy");
+    await paint();
+    expect(ready, "Missed a post becoming ready in place");
+
+    main.innerHTML = `
+      <article data-testid="tweet"><a href="/studio/status/123?s=1"><time>4m</time></a>
+        <article data-testid="tweet"><a href="/quote/status/222"><time>5m</time></a></article>
+      </article>
+      <article data-testid="tweet" hidden><a href="/hidden/status/333"><time>6m</time></a></article>
+      <div data-href="/trails/status/456"><article>Another post</article></div>`;
+    let layout;
+    watchStartup(rows => layout = rows);
+    expect(layout?.length === 2 && layout[0][0] === "123" && layout[1][0] === "456",
+      "Only original, mounted posts can restore a reading position");
+    expect(layout[1][1] === Math.round(main.lastElementChild.getBoundingClientRect().top),
+      "The post lost its vertical position");
+    main.insertAdjacentHTML("afterbegin", '<div role="dialog">Confirm your account</div>');
+    layout = "pending";
+    watchStartup(rows => layout = rows);
+    expect(!layout, "A prompt must take precedence over restoring a post");
 
     history.replaceState({}, "", "/i/flow/login");
     let signIn = false;

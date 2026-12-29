@@ -23,6 +23,16 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Home and inline playback in Xen 0.6.13
+
+On a cold launch, cached posts fill Home while X loads. The old reader stayed open after a scroll, hiding the live feed and keeping video playback inactive. Live posts, account prompts and errors now replace the cache automatically. If you scroll before the live feed appears, Xen matches the post in the upper third of the screen against posts already mounted on Home. It compares IDs locally and sends only the scroll distance to the page. It skips the adjustment if X has already scrolled or the post is missing.
+
+On a 960 × 2142 Android 16 emulator, the same post’s avatar began at y = 638 px before and after the switch. A different feed opened at its own top. A simulated verification prompt replaced cached content immediately. An offline launch showed scrollable posts in airplane mode and refreshed automatically on reconnect.
+
+The NSH runtime already disables [WebView’s media gesture requirement](https://developer.android.com/reference/android/webkit/WebSettings#setMediaPlaybackRequiresUserGesture(boolean)). A [playback request can still fail](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play). When an inline player remains paused, **Play here** calls its play method directly from the tap. The button lives outside the post link. A thumbnail without a video source keeps X’s original control, which can open the viewer.
+
+On a generated feed, scrolling cached posts while the site loaded still let the first live video start muted and loop twice without a tap. In a second test, the page paused the first playback attempt immediately. One tap on **Play here** started the clip inline. The speaker enabled sound, and playback stayed active through a swipe. The post opened zero times. On simulated cellular, a clip started automatically with Data Saver off. With Data Saver on, both playback and replay waited for a tap. These checks used local media and synthetic posts. X can deliver different players to signed-in accounts.
+
 ## Remaining time in Xen 0.6.12
 
 In the Android package above, `av_autoplay_badge` places the duration at the bottom start of the video with an 8 dp inset. `MixedMediaTextBadge` uses bold white text with 4.5 dp horizontal padding and 2 dp vertical padding. The background is 50% black with 4 dp corners. At the Pixel’s screen width, the text size resolves to 12 sp.

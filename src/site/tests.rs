@@ -169,30 +169,24 @@ fn back_follows_the_visible_page_even_during_fast_in_page_navigation() -> Result
 }
 
 #[test]
-fn saved_home_yields_to_the_live_page_or_to_a_manual_dismissal() -> Result<(), String> {
-    for manual in [false, true] {
-        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-        let (mut app, network) = launch(storage, Some(Preview::Image))?;
-        let id = app.screen().id("id:x.com")?;
-        app.wait_for("Saved Home · Updating…")?;
-        navigate(&mut app, login::HOME)?;
-        app.wait_for("Show live")?;
-        if manual {
-            app.press("Show live")?;
-            assert!(!app.screen().shows("Show live"));
-        }
-        controls_appear(&mut app)?;
-        assert!(app.screen().texts().is_empty());
-        assert_eq!(app.screen().id("id:x.com")?, id);
-        assert!(network.requests().is_empty());
-    }
+fn a_cached_image_yields_to_the_same_webview_without_a_manual_step() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, network) = launch(storage, Some(Preview::Image))?;
+    let id = app.screen().id("id:x.com")?;
+    app.wait_for("id:home-preview")?;
+    navigate(&mut app, login::HOME)?;
+    assert!(app.screen().texts().is_empty());
+    controls_appear(&mut app)?;
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
+    assert_eq!(app.screen().id("id:x.com")?, id);
+    assert!(network.requests().is_empty());
     Ok(())
 }
 
 #[test]
 fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(), String> {
     let (app, _) = launch(MemoryStorage::new([]), Some(Preview::Image))?;
-    assert!(!app.screen().shows("Show live"));
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     for url in [
         login::LOGIN,
         "https://x.com/account/access",
@@ -203,44 +197,49 @@ fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(
     ] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
         let (mut app, _) = launch(storage, Some(Preview::Image))?;
-        app.wait_for("Show live")?;
+        app.wait_for("id:home-preview")?;
         navigate(&mut app, url)?;
-        assert!(!app.screen().shows("Show live"));
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
         navigate(&mut app, login::HOME)?;
-        assert!(!app.screen().shows("Show live"));
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
     }
     Ok(())
 }
 
 #[test]
-fn a_stalled_page_keeps_the_preview_and_offers_reload_and_show_live() -> Result<(), String> {
+fn a_stalled_page_keeps_the_preview_and_offers_reload() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
     let (mut app, _) = launch(storage, Some(Preview::Image))?;
-    app.wait_for("Show live")?;
+    app.wait_for("id:home-preview")?;
     app.wait(Duration::from_secs(9))?;
     app.wait_for("Reload")?;
-    assert!(app.screen().shows("Show live"));
+    assert_eq!(app.screen().count("id:home-preview")?, 1);
     app.press("Reload")?;
-    assert!(!app.screen().shows("Show live"));
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     Ok(())
 }
 
 #[test]
-fn restored_posts_yield_to_live_home_unless_the_reader_has_scrolled() -> Result<(), String> {
-    for scroll in [false, true] {
+fn restored_posts_yield_to_live_home_even_after_scrolling() -> Result<(), String> {
+    for (scroll, ready) in [
+        (false, "xen:ready"),
+        (true, "xen:ready"),
+        (true, r#"xen:ready:[["11",1100],["12",1200]]"#),
+        (true, r#"xen:ready:[["98765",100]]"#),
+        (true, "xen:ready:invalid layout"),
+    ] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
         let (mut app, network) = launch(storage, Some(Preview::Posts))?;
         app.wait_for("Saved post 1")?;
+        for label in ["Saved Home", "Show live", "Live ready", "Clear saved posts"] {
+            assert!(!app.screen().shows(label));
+        }
         let live = app.screen().id("id:x.com")?;
         if scroll {
             app.scroll("id:saved-feed", Points(476.))?;
         }
-        message(&mut app, "xen:timeline-ready")?;
-        if scroll {
-            app.wait_for("Show live")?;
-            app.press("Show live")?;
-        }
-        assert!(!app.screen().shows("Saved Home"));
+        message(&mut app, ready)?;
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
         assert_eq!(app.screen().id("id:x.com")?, live);
         assert!(network.requests().is_empty());
     }
@@ -252,15 +251,13 @@ fn a_prompt_or_account_change_always_ends_saved_reading() -> Result<(), String> 
     for event in ["xen:ready", "xen:account-change"] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
         let (mut app, _) = launch(storage, Some(Preview::Posts))?;
-        app.wait_for("Saved Home")?;
+        app.wait_for("id:home-preview")?;
         app.scroll("id:saved-feed", Points(600.))?;
-        message(&mut app, "xen:timeline-ready")?;
-        app.wait_for("Show live")?;
         message(&mut app, event)?;
-        assert!(!app.screen().shows("Saved Home"));
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
     }
     let (app, _) = launch(MemoryStorage::new([]), Some(Preview::Posts))?;
-    assert!(!app.screen().shows("Saved Home"));
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     Ok(())
 }
 
@@ -285,8 +282,8 @@ fn a_failed_home_refresh_preserves_saved_reading_and_retry() -> Result<(), Strin
     app.press("Try again")?;
     app.wait_for("id:x.com")?;
     app.wait_for("Saved post 1")?;
-    message(&mut app, "xen:timeline-ready")?;
-    assert!(!app.screen().shows("Saved Home"));
+    controls_appear(&mut app)?;
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     assert!(network.requests().is_empty());
     Ok(())
 }
@@ -298,6 +295,7 @@ fn cold_offline_start_opens_saved_home_or_clear_recovery_without_waiting() -> Re
         let (mut app, network) = boot(storage, saved, NetworkKind::None)?;
         if saved.is_some() {
             app.wait_for("Saved post 1")?;
+            app.wait_for("You’re offline")?;
             app.wait(Duration::from_secs(10))?;
             assert!(!app.screen().shows("Reload"));
             app.press("Close")?;
@@ -330,14 +328,13 @@ fn reconnecting_while_reading_refreshes_home_without_losing_the_list() -> Result
     app.wait_for("Close")?;
     app.press("Saved post 1")?;
     app.wait_for("Reconnect to open this post on X.")?;
-    assert!(!app.screen().shows("id:x.com"));
+    assert_eq!(app.screen().count("id:x.com")?, 0);
     app.scroll("id:saved-feed", Points(430.))?;
     app.set_environment("reconnect", |env| env.network.kind = NetworkKind::Wifi)?;
     app.wait_for("id:x.com")?;
-    message(&mut app, "xen:timeline-ready")?;
-    app.wait_for("Show live")?;
-    app.back()?;
-    assert!(!app.screen().shows("Saved Home"));
+    app.wait_for("id:saved-feed")?;
+    controls_appear(&mut app)?;
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     assert!(network.requests().is_empty());
     Ok(())
 }
@@ -387,7 +384,7 @@ fn public_sign_in_redirects_stay_protected_until_home() -> Result<(), String> {
 fn a_saved_session_can_redirect_through_login_before_the_document_finishes() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
     let (mut app, _) = launch(storage, Some(Preview::Image))?;
-    app.wait_for("Show live")?;
+    app.wait_for("id:home-preview")?;
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(
         id,
@@ -398,7 +395,7 @@ fn a_saved_session_can_redirect_through_login_before_the_document_finishes() -> 
         ]),
     );
     app.wait(Duration::from_millis(50))?;
-    assert!(!app.screen().shows("Show live"));
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     navigate(&mut app, "https://x.com/continue")?;
     assert!(protected());
     navigate(&mut app, login::HOME)?;
@@ -559,7 +556,7 @@ fn adding_an_account_preserves_home_and_secures_the_chooser_and_login() -> Resul
     // An interrupted account addition must still resume the existing session.
     let (mut app, _) = start(storage.clone())?;
     assert_eq!(storage.entries(), saved);
-    assert!(!app.screen().shows("Show live"));
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     navigate(&mut app, login::HOME)?;
     controls_appear(&mut app)?;
     assert!(!protected());

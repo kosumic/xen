@@ -1,5 +1,5 @@
-//! A temporary reader above the live WebView. It has no publishing
-//! controls. A tap can only open the corresponding post on X.
+//! The first frame of Home can come from local storage. The live page
+//! takes over as soon as posts, account controls or a prompt are ready.
 use super::{
     BACKGROUND, BLUE, Browser, SLOW_START_SECONDS, Screen, action,
     cache::{MAX_AGE, Media, Post},
@@ -7,6 +7,7 @@ use super::{
 };
 use nsh_core::{element::ImageSrc, prelude::*};
 use std::{
+    cell::Cell,
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -36,7 +37,8 @@ pub(super) enum SavedHome {
 pub(super) struct Preview {
     request: Stored<u64>,
     content: Signal<Option<Rc<SavedHome>>>,
-    reading: Stored<bool>,
+    // Row and its top in the viewport, only after the user scrolls.
+    position: Stored<Option<(usize, i32)>>,
 }
 
 impl Preview {
@@ -44,7 +46,7 @@ impl Preview {
         Self {
             request: stored(0),
             content: signal(None),
-            reading: stored(false),
+            position: stored(None),
         }
     }
 
@@ -66,107 +68,84 @@ impl Preview {
 
     pub fn dismiss(self) {
         self.request.replace(self.request.get().wrapping_add(1));
-        self.reading.replace(false);
+        self.position.replace(None);
         self.content.set(None);
     }
 
-    pub fn ready(self, posts: bool) {
-        // Never replace a list while the reader is scrolling. A prompt or
-        // route change still takes priority over the saved posts.
-        if !posts || !self.reading.get() {
-            self.dismiss();
+    // Compare locally. Only a scroll distance goes back to the website.
+    // Never search for a missing post or hold up the switch to live Home.
+    pub fn scroll_distance(self, layout: &str) -> Option<i32> {
+        let (index, top) = self.position.get()?;
+        let content = self.content.get_untracked()?;
+        let SavedHome::Posts(posts) = &*content else {
+            return None;
+        };
+        let id = &posts.get(index)?.post.id;
+        if layout.len() > 2048 {
+            return None;
         }
+        let rows: Vec<(&str, i32)> = serde_json::from_str(layout).ok()?;
+        let (_, y) = rows.into_iter().find(|(post, _)| *post == id)?;
+        y.checked_sub(top).filter(|v| (1..=100_000).contains(v))
     }
 
     pub fn showing(self) -> bool {
         self.content.get().is_some()
     }
 
-    fn controls(self, app: Browser) -> impl IntoElement {
+    // No separate mode or navigation while Home refreshes. Offer actions
+    // only if the page stalls or the connection fails.
+    fn recovery(self, app: Browser) -> impl IntoElement {
         dynamic(move || {
-            let bar = view().flex_row().items_center().justify_end().gap_3();
-            match app.screen.get() {
-                Screen::Preparing => bar,
-                Screen::Offline | Screen::Failed(_) => bar
-                    .child(action("Close", move || self.dismiss()))
-                    .child(action("Try again", move || app.open())),
-                Screen::Website(url) => bar
-                    .child(when(
-                        move || app.waiting.get() == Some(SLOW_START_SECONDS),
-                        move || {
-                            action("Reload", move || {
-                                if matches!(
-                                    self.content.get_untracked().as_deref(),
-                                    Some(SavedHome::Image(_))
-                                ) {
-                                    self.dismiss();
-                                }
-                                app.waiting.set(Some(0));
-                                app.load(url);
-                            })
-                        },
-                    ))
-                    .child(action("Show live", move || self.dismiss())),
-            }
-        })
-    }
-
-    fn header(self, app: Browser, title: impl Fn() -> View + 'static) -> impl IntoElement {
-        dynamic(move || {
-            // Reserve room for the longest pair of actions even before
-            // Reload appears. Changing text size must not remount the list.
-            let bar = view().px_4();
-            if window().width.0 < 32. + 260. * font_scale() {
-                bar.child(title()).child(self.controls(app))
+            let bar = view()
+                .bg(BACKGROUND)
+                .px_4()
+                .border_b(px(0.5))
+                .border_color(RULE);
+            let actions = view().flex_row().items_center().justify_end().gap_3();
+            let (title, actions) = match app.screen.get() {
+                Screen::Offline | Screen::Failed(_) => (
+                    if app.screen.get() == Screen::Offline {
+                        "You’re offline"
+                    } else {
+                        "Couldn’t refresh"
+                    },
+                    actions
+                        .child(action("Close", move || self.dismiss()))
+                        .child(action("Try again", move || app.open())),
+                ),
+                Screen::Website(url) if app.waiting.get() == Some(SLOW_START_SECONDS) => (
+                    "X is still loading.",
+                    actions.child(action("Reload", move || {
+                        if matches!(
+                            self.content.get_untracked().as_deref(),
+                            Some(SavedHome::Image(_))
+                        ) {
+                            self.dismiss();
+                        }
+                        app.waiting.set(Some(0));
+                        app.load(url);
+                    })),
+                ),
+                _ => return None,
+            };
+            let title = text(title).text_color(SECONDARY);
+            Some(if window().width.0 < 32. + 290. * font_scale() {
+                bar.pt_2().child(title).child(actions)
             } else {
                 bar.flex_row()
                     .gap_2()
                     .items_center()
-                    .child(title().flex_1().min_w_0())
-                    .child(self.controls(app))
-            }
+                    .child(title.flex_1())
+                    .child(actions)
+            })
         })
     }
 
-    fn image(self, app: Browser, src: ImageSrc) -> View {
-        view()
-            .flex_1()
-            .child(
-                image(src)
-                    .w_full()
-                    .h_full()
-                    .accessibility_elements_hidden(true),
-            )
-            .child(
-                view()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bg(BACKGROUND)
-                    .child(self.header(app, move || {
-                        view().child(
-                            text(move || {
-                                if matches!(app.screen.get(), Screen::Offline | Screen::Failed(_))
-                                    || app.waiting.get() == Some(SLOW_START_SECONDS)
-                                {
-                                    "Saved Home"
-                                } else {
-                                    "Saved Home · Updating…"
-                                }
-                            })
-                            .text_color(INK),
-                        )
-                    })),
-            )
-    }
-
     fn feed(self, app: Browser, posts: &[CachedRow]) -> View {
-        let count = posts.len();
-        let latest = posts.first().map_or(0, |row| row.saved);
-        let oldest = posts.iter().map(|row| row.saved).min().unwrap_or(latest);
+        let oldest = posts.iter().map(|row| row.saved).min().unwrap_or_else(now);
         let clock = signal(now());
-        // This task belongs to the temporary reader and ends on dismissal.
+        // Stop updating timestamps when the live feed replaces these posts.
         spawn(async move {
             loop {
                 timer(Duration::from_secs(60)).await;
@@ -178,60 +157,53 @@ impl Preview {
                 clock.set(time);
             }
         });
-        let status = move || {
-            let state = match app.screen.get() {
-                Screen::Offline => "Offline",
-                Screen::Failed(_) => "Couldn’t refresh",
-                Screen::Website(_) if app.waiting.get().is_none() => "Live ready",
-                _ => "Updating…",
-            };
-            format!("{state} · {}", ago(clock.get(), latest))
-        };
-        let header = view()
-            .py_2()
-            .min_h(px(56.))
-            .border_b(px(0.5))
-            .border_color(RULE)
-            .child(self.header(app, move || {
-                view()
-                    .child(
-                        text("Saved Home")
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(18.))
-                            .text_color(INK),
-                    )
-                    .child(text(status).text_size(px(13.)).text_color(SECONDARY))
-            }));
+        let heights = stored(vec![Cell::new(0.); posts.len()]);
         let rows = view()
             .w_full()
-            .children(posts.iter().map(|row| post_row(app, row, clock)))
-            .child(
-                view()
-                    .items_center()
-                    .p_4()
-                    .child(
-                        text(format!(
-                            "{count} saved post{}",
-                            if count == 1 { "" } else { "s" }
-                        ))
-                        .text_color(SECONDARY),
-                    )
-                    .child(action("Clear saved posts", move || {
-                        self.dismiss();
-                        #[cfg(target_os = "android")]
-                        super::android::preview::clear();
-                    })),
-            )
+            .children(posts.iter().enumerate().map(|(i, row)| {
+                post_row(app, row, clock).on_layout(move |bounds: &Bounds<Points>| {
+                    heights.with(|rows| rows[i].set(bounds.size.height.0));
+                })
+            }))
+            .child(when(
+                move || {
+                    matches!(app.screen.get(), Screen::Offline | Screen::Failed(_))
+                        || app.waiting.get() == Some(SLOW_START_SECONDS)
+                },
+                move || {
+                    view()
+                        .items_center()
+                        .p_4()
+                        .child(action("Clear saved posts", move || {
+                            self.dismiss();
+                            #[cfg(target_os = "android")]
+                            super::android::preview::clear();
+                        }))
+                },
+            ))
             .pb(move || safe_area().bottom);
-        view().flex_1().child(header).child(
+        view().flex_1().child(
             scroll()
                 .test_id("saved-feed")
                 .flex_1()
                 .scrollbar(false)
                 .on_scroll(move |event: &ScrollEvent| {
-                    if event.offset.y.0.abs() > 1. {
-                        self.reading.replace(true);
-                    }
+                    // Follow the post in the upper third, below X's sticky tabs.
+                    let mut top = -event.offset.y.0;
+                    let position = heights.with(|rows| {
+                        if top >= -1. {
+                            return None;
+                        }
+                        for (i, height) in rows.iter().enumerate() {
+                            let bottom = top + height.get();
+                            if bottom > event.size.height.0 / 3. {
+                                return Some((i, top.round() as i32));
+                            }
+                            top = bottom;
+                        }
+                        None
+                    });
+                    self.position.replace(position);
                 })
                 .child(rows),
         )
@@ -248,6 +220,7 @@ impl Preview {
             if fresh.is_empty() {
                 self.dismiss();
             } else {
+                self.position.replace(None);
                 self.content.set(Some(Rc::new(SavedHome::Posts(fresh))));
             }
         }
@@ -257,13 +230,20 @@ impl Preview {
         dynamic(move || {
             self.content.get().map(|saved| {
                 let body = match &*saved {
-                    SavedHome::Image(src) => self.image(app, src.clone()),
+                    SavedHome::Image(src) => view().flex_1().child(
+                        image(src.clone())
+                            .w_full()
+                            .h_full()
+                            .accessibility_elements_hidden(true),
+                    ),
                     SavedHome::Posts(posts) => self.feed(app, posts),
                 };
                 view()
+                    .test_id("home-preview")
                     .absolute()
                     .inset_0()
                     .bg(BACKGROUND)
+                    .child(self.recovery(app))
                     .child(body)
                     .child(when(
                         move || {
@@ -302,15 +282,6 @@ fn age(now: u64, timestamp: u64) -> String {
         60..3600 => format!("{}m", seconds / 60),
         3600..86400 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
-    }
-}
-
-fn ago(now: u64, timestamp: u64) -> String {
-    let elapsed = age(now, timestamp);
-    if elapsed == "now" {
-        "just now".into()
-    } else {
-        format!("{elapsed} ago")
     }
 }
 

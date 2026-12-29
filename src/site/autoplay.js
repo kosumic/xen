@@ -3,7 +3,7 @@
 function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive}) {
   const tried = new WeakMap();
   const speaker = inlineSoundButton();
-  const badges = inlineVideoBadges();
+  const badges = inlineVideoBadges(item => update(null, item));
   const audio = document.getElementsByTagName("audio");
   const sheets = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
   let allowed = false, focused = true, managed, looping, scheduled, timer, frame;
@@ -43,10 +43,8 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (box.width < 112 || box.height < 70 || box.bottom <= 0 || box.top >= innerHeight) return;
     const owner = ownerOf(video), src = source(video);
     const surface = video.closest('[data-testid="videoComponent"]') || video.closest(player) || video;
-    // A short preview may finish before the live timeline is uncovered.
-    const replay = video.ended && shortClip(video) && tried.get(video) !== src;
     if (!src || !owner?.matches(post) || video.closest("aside,nav,[aria-busy=true]") ||
-        !rendered(video, box, surface) || !visible(video, owner, box, replay)) return;
+        !rendered(video, box, surface) || !visible(video, owner, box, true)) return;
     return {video, owner, src, box, surface};
   }
 
@@ -97,11 +95,12 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     }
   }
 
-  function start(item) {
+  function start(item, manual) {
     const {video, src} = item;
+    // Resume an explicitly paused clip with its existing sound setting.
+    if (!manual || tried.get(video) !== src || !video.currentTime) video.muted = true;
     tried.set(video, src);
     managed = item;
-    video.muted = true;
     video.playsInline = true;
     video.play().catch(() => {
       if (managed === item) {
@@ -112,7 +111,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     updateLoop(video);
   }
 
-  function update(settled) {
+  function update(settled, tapped) {
     if (!videos.length || !available()) return clear();
     for (const track of audio) if (!track.paused) return clear();
 
@@ -139,18 +138,23 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     const {video, src} = best;
     updateLoop(video);
     speaker.show(best, rendered);
-    badges.update(best, rendered);
-    // A stream, a prior play attempt, a manual pause or a browser refusal
-    // needs an explicit user action. Never retry in an observer loop.
+    // A short preview may finish before the live timeline is uncovered.
+    // Otherwise wait for a tap after completion, pause or a refused start.
+    const canStart = video.paused && !busy && !video.srcObject && !video.seeking;
+    const needsTap = !allowed || navigator.connection?.saveData || tried.get(video) === src ||
+      (video.ended && !shortClip(video));
+    badges.update(best, rendered, canStart && needsTap);
     if (!video.paused) {
       if (!video.muted || video.currentTime > 0) tried.set(video, src);
       return unschedule();
     }
-    if (busy || !allowed || navigator.connection?.saveData || video.srcObject ||
-        video.seeking || tried.get(video) === src) return unschedule();
-    if (same(best, settled)) {
+    // Re-evaluate the route, player and source during the actual click.
+    // Run play() synchronously while WebView still has the user gesture.
+    const manual = same(best, tapped) && !video.controls;
+    if (!canStart || (needsTap && !manual)) return unschedule();
+    if (manual || same(best, settled)) {
       unschedule();
-      start(best);
+      start(best, manual);
     } else if (!same(best, scheduled)) {
       unschedule();
       scheduled = best;
@@ -219,7 +223,8 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
         if (el.closest("[data-xen-player]")) continue;
         if (change.attributeName === "open" || change.attributeName === "aria-modal") return refresh();
         if (change.attributeName === "aria-label" || change.attributeName === "data-testid" || change.attributeName === "role") {
-          if (el.closest(player) || el.hasAttribute("data-xen-badge")) return refresh();
+          if (el.closest(player) || el.hasAttribute("data-xen-badge") ||
+              (el.matches("button,[role=button],a,[role=link]") && el.closest(post)?.querySelector("video"))) return refresh();
           continue;
         }
         if (!el.matches(relevant) && el !== document.documentElement &&
@@ -253,16 +258,24 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   };
 }
 
+// Our controls sit outside the clickable post. See what's under them
+// without asking for the full hit stack on every scroll during playback.
+function inlineVideoHit(x, y) {
+  const hit = document.elementFromPoint(x, y);
+  if (!hit?.closest("[data-xen-player]")) return hit;
+  return document.elementsFromPoint(x, y).find(el => !el.closest("[data-xen-player]"));
+}
+
 // An action covering the whole player still allows overlays. A smaller
 // control in the same corner must remain visible and usable.
 function inlineVideoControl(hit, box, rendered) {
   const el = hit.closest("button,a,[role=button],[role=link]");
   if (!el) return false;
   const rect = el.getBoundingClientRect();
-  return rect.width < box.width * .9 && rendered(el, rect);
+  return rect.width < box.width * .9 && (el.hasAttribute("data-xen-badge") || rendered(el, rect));
 }
 
-// Both corners scroll with the feed, outside the clickable post. A fixed
+// Controls scroll with the feed, outside the clickable post. A fixed
 // overlay updated in JavaScript can trail WebView's compositor during a fling.
 function inlineVideoAnchor(element, edge, inset = 0) {
   let x = 0, y = 0;
@@ -271,8 +284,9 @@ function inlineVideoAnchor(element, edge, inset = 0) {
     const feed = owner.closest('main,[role="main"],[data-testid="primaryColumn"]') || document.body;
     if (element.parentElement !== feed) feed.append(element);
     const r = element.getBoundingClientRect();
-    const dx = Math.round(box[edge] - r[edge] + inset);
-    const dy = Math.round(box.bottom - r.bottom - inset);
+    const center = edge === "center";
+    const dx = Math.round(center ? box.left - r.left + (box.width - r.width) / 2 : box[edge] - r[edge] + inset);
+    const dy = Math.round(center ? box.top - r.top + (box.height - r.height) / 2 : box.bottom - r.bottom - inset);
     if (dx || dy) {
       x += dx;
       y += dy;
@@ -281,14 +295,33 @@ function inlineVideoAnchor(element, edge, inset = 0) {
   };
 }
 
-// Keep the page's own controls on pause. During playback, replace a passive
-// poster duration with the time left and fade a leftover center Play icon.
-function inlineVideoBadges() {
+// Use an independent button, outside the post link and the site's viewer.
+// The duration stays in place until the video actually advances.
+function inlineVideoBadges(onPlay) {
   const marked = new Set();
   const style = document.createElement("style");
   style.textContent = "[data-xen-badge]:not(:focus-visible) { opacity: 0 !important }";
   const timer = document.createElement("span");
   const place = inlineVideoAnchor(timer, "left", 8);
+  const button = document.createElement("button");
+  const center = inlineVideoAnchor(button, "center");
+  button.type = "button";
+  button.setAttribute("aria-label", "Play here in timeline");
+  button.style.cssText = "position:absolute;left:0;top:0;z-index:15;box-sizing:border-box;" +
+    "display:flex;align-items:center;justify-content:center;gap:8px;width:max-content;min-width:48px;min-height:48px;" +
+    "padding:8px 15px;margin:0;border:1px solid #ffffff40;border-radius:999px;background:rgba(0,0,0,.78);" +
+    "color:white;font:700 14px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer;touch-action:manipulation";
+  const triangle = document.createElement("span");
+  triangle.style.cssText = "border:7px solid transparent;border-right:0;border-left:11px solid currentColor";
+  const caption = document.createElement("span");
+  caption.textContent = "Play here";
+  button.append(triangle, caption);
+  let selected;
+  button.addEventListener("click", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (selected) onPlay(selected);
+  });
   timer.setAttribute("role", "timer");
   timer.setAttribute("aria-label", "Time remaining");
   timer.style.cssText = "position:absolute;left:0;top:0;z-index:15;pointer-events:none;user-select:none;" +
@@ -313,16 +346,18 @@ function inlineVideoBadges() {
   }
 
   function clear() {
-    waiting = timed = null;
+    waiting = timed = selected = null;
+    button.remove();
     timer.remove();
     for (const el of marked) el.removeAttribute("data-xen-badge");
     marked.clear();
   }
 
-  function update({video, surface, owner, box}, rendered) {
-    if (video.paused || video.ended || video.error ||
-        video.srcObject || video.controls || video.readyState < 2) return clear();
-    if (video.currentTime <= 0 && timed !== video) {
+  function update(item, rendered, needsTap) {
+    const {video, surface, owner, box} = item;
+    if (video.error || video.srcObject || video.controls ||
+        (!needsTap && (video.paused || video.ended || video.readyState < 2))) return clear();
+    if (!needsTap && video.currentTime <= 0 && timed !== video) {
       clear();
       waiting = video;
       return;
@@ -331,11 +366,18 @@ function inlineVideoBadges() {
     const next = new Set();
     const durations = [];
     const hit = document.elementFromPoint(box.left + 24, box.bottom - 17);
-    let showTime = Number.isFinite(video.duration) && video.duration > 0 && owner.contains(hit) &&
+    let showTime = !needsTap && Number.isFinite(video.duration) && video.duration > 0 && owner.contains(hit) &&
       !inlineVideoControl(hit, box, rendered);
-    const root = surface === video ? video.parentElement : surface;
+    // A linked Play icon and the media can be siblings. Search their
+    // smallest shared container without crossing into another post.
+    const target = inlineVideoHit(box.left + box.width / 2, box.top + box.height / 2);
+    let root = surface === video ? video.parentElement : surface;
+    if (target && owner.contains(target)) {
+      while (root !== owner && !root.contains(target)) root = root.parentElement;
+    }
+    const actions = 'button,[role="button"],[data-testid="playButton" i],a[aria-label],[role="link"][aria-label]';
     const duration = '[role="timer"],[data-testid="videoDuration" i]';
-    for (const el of root.querySelectorAll('button,[role="button"],[data-testid="playButton" i],span,' + duration)) {
+    for (const el of root.querySelectorAll(actions + ',span,' + duration)) {
       if (el.contains(video)) continue;
       // A copy of an old poster badge can be a new, active site control.
       if (el.hasAttribute("data-xen-badge") && !marked.has(el)) el.removeAttribute("data-xen-badge");
@@ -349,7 +391,7 @@ function inlineVideoBadges() {
       if (!r.width || !r.height || r.left < box.left - 1 || r.right > box.right + 1 ||
           r.top < box.top - 1 || r.bottom > box.bottom + 1) continue;
       if (play) {
-        if (el.closest("a,form,[role=link]") || r.width > 96 || r.height > 96 ||
+        if (el.closest("form") || r.width > 96 || r.height > 96 ||
             Math.abs(r.left + r.width/2 - box.left - box.width/2) > 18 ||
             Math.abs(r.top + r.height/2 - box.top - box.height/2) > 18) continue;
         next.add(el);
@@ -358,6 +400,17 @@ function inlineVideoBadges() {
           if (marked.has(el) || rendered(el, r)) showTime = false;
         } else durations.push(el);
       }
+    }
+    if (needsTap) {
+      if (!target || !owner.contains(target) || (inlineVideoControl(target, box, rendered) &&
+          !next.has(target.closest(actions)))) return clear();
+      selected = item;
+      // Keep a full-size tap target even on a small multi-video tile.
+      caption.hidden = box.width < 168;
+      center(owner, box);
+    } else {
+      selected = null;
+      button.remove();
     }
     if (showTime) {
       timed = video;
@@ -380,7 +433,7 @@ function inlineVideoBadges() {
       marked.add(el);
     }
   }
-  return { get waiting() { return waiting; }, get active() { return !!(timed || waiting || marked.size); }, tick, update, clear };
+  return { get waiting() { return waiting; }, get active() { return !!(timed || waiting || selected || marked.size); }, tick, update, clear };
 }
 
 // Keep the speaker outside React's clickable post. An audio tap must not
@@ -435,7 +488,7 @@ function inlineSoundButton() {
     if (video.paused || video.controls || video.srcObject || video.readyState < 2) return hide();
     // Don't cover a post action or the tab bar. A full-width click surface
     // belongs to the player, even when X puts it next to the video node.
-    const hit = document.elementsFromPoint(box.right - 24, box.bottom - 20).find(el => !sound.contains(el));
+    const hit = inlineVideoHit(box.right - 24, box.bottom - 20);
     if (!hit || !owner.contains(hit)) return hide();
     if (inlineVideoControl(hit, box, rendered)) return hide();
 

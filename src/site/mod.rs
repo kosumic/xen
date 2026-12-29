@@ -33,12 +33,12 @@ const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x536471, 0x8b98a5);
 const BLUE: AdaptiveColor = AdaptiveColor::rgb(0x006fb9, 0x1d9bf0);
 const SLOW_START_SECONDS: u8 = 8;
 
-// Android can finish the document while X is still showing its logo. Ask
-// only whether the feed or some other interactive UI is visible.
+// Android can finish the document while X is still showing its logo.
+// The first live Home layout can also restore a scrolled post.
 const CHECK_READY: &str = concat!(
     "(() => { if (window.top !== window || location.origin !== 'https://x.com') return;\n",
     include_str!("ready.js"),
-    "\nwatchStartup(posts => window.nsh.postMessage(posts ? 'xen:timeline-ready' : 'xen:ready')); })();"
+    "\nwatchStartup(rows => window.nsh.postMessage(rows ? 'xen:ready:' + JSON.stringify(rows) : 'xen:ready')); })();"
 );
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,10 +156,6 @@ impl Browser {
         }
         if keyboard_height().0 > 0. {
             dismiss_keyboard();
-            return true;
-        }
-        if self.preview.showing() && self.waiting.get().is_none() {
-            self.preview.dismiss();
             return true;
         }
         if !login::saved() {
@@ -330,7 +326,7 @@ impl Browser {
         }
     }
 
-    // The page can still report itself visible underneath Saved Home. Only
+    // The page can still report itself visible underneath cached posts. Only
     // allow Xen to start a clip when the user can see the live timeline.
     fn update_playback(self) {
         let active = lifecycle() == nsh_core::platform::Lifecycle::Active
@@ -391,7 +387,7 @@ impl Browser {
                 {
                     waiting.set(Some(seconds + 1));
                 }
-                if waiting.get().is_some() || preview.showing() {
+                if waiting.get().is_some() {
                     if keyboard_height().0 > 0. {
                         preview.dismiss();
                     }
@@ -406,7 +402,7 @@ impl Browser {
                     }
                     self.navigated(page, status.can_go_back, status.progress < 100);
                     #[cfg(target_os = "android")]
-                    if waiting.get().is_none() && !preview.showing() {
+                    if waiting.get().is_none() {
                         recorder.tick(self, status.home_scroll, reply).await;
                     }
                 }
@@ -422,7 +418,7 @@ impl Browser {
             .element_ref(&self.view)
             .flex_1()
             // Reserve the gesture area on ordinary pages without cropping
-            // Saved Home covering this WebView on startup.
+            // the cached timeline covering this WebView on startup.
             .mb(move || {
                 if self.phone_tabs.get() {
                     px(0.)
@@ -456,9 +452,20 @@ impl Browser {
                         self.phone_tabs.set(active);
                     }
                 }
-                if matches!(message, "xen:ready" | "xen:timeline-ready") {
+                if message == "xen:ready" || message.starts_with("xen:ready:") {
+                    if let Some(layout) = message.strip_prefix("xen:ready:")
+                        && let Some(distance) = preview.scroll_distance(layout)
+                    {
+                        self.view.inject_java_script(format!(
+                            "if (window === window.top && location.href === '{}' && !scrollY && !document.hidden) \
+                             scrollTo({{top:{distance},behavior:'instant'}});",
+                            login::HOME,
+                        ));
+                    }
                     self.pending_post.replace(None);
-                    preview.ready(message == "xen:timeline-ready");
+                    // A scroll never pins the cache over a usable timeline.
+                    // Also invalidate an in-flight read if the site won the race.
+                    preview.dismiss();
                     waiting.set(None);
                 }
                 if let Some((ticket, result)) = message
@@ -537,7 +544,7 @@ impl Browser {
                 },
             ))
             .child(x)
-            // The loading line must not resize the page or shift Saved Home.
+            // The loading line must not resize the page or shift the feed.
             .child(when(
                 move || {
                     waiting.get().is_some_and(|s| s >= 2)
@@ -595,8 +602,7 @@ impl Browser {
                     self.protect_screen(false);
                 }
             });
-        // Only the reader's recovery actions should be reachable while
-        // Saved Home is visible, including to screen readers.
+        // Expose only one set of recovery actions to screen readers.
         if self.preview.showing() {
             return host;
         }
@@ -654,8 +660,7 @@ pub fn root() -> View {
         notice: signal(None),
     };
     on_back_press(move || app.back());
-    // Refresh only the saved reader when a connection returns. A sign-in
-    // form, an ordinary web page and a dismissed reader stay as they are.
+    // Refresh cached Home on reconnect. Leave sign-in and other pages alone.
     effect(move || {
         if app.screen.get() == Screen::Offline
             && app.preview.showing()
@@ -681,6 +686,7 @@ pub fn root() -> View {
             view()
                 .flex_1()
                 .child(dynamic(move || match app.screen.get() {
+                    Screen::Preparing if login::saved() => view().flex_1(),
                     Screen::Preparing => view()
                         .flex_1()
                         .items_center()

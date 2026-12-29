@@ -55,7 +55,7 @@ fn bottom_navigation_clears_the_gesture_area_or_keyboard_once() -> Result<(), St
 }
 
 #[test]
-fn only_mobile_feeds_can_extend_behind_the_gesture_handle() -> Result<(), String> {
+fn only_a_live_home_timeline_can_extend_under_both_system_bars() -> Result<(), String> {
     let (mut app, _) = start()?;
     app.set_environment("gesture navigation", |env| {
         env.safe_area.top = Points(24.);
@@ -77,20 +77,31 @@ fn only_mobile_feeds_can_extend_behind_the_gesture_handle() -> Result<(), String
         assert_eq!(app.screen().id("id:x.com")?, original);
         Ok(app.screen().layout("id:x.com")?.unwrap().bounds.size.height)
     };
-    report(&mut app, "xen:tabs")?;
+    report(&mut app, "xen:home-tabs")?;
     assert_eq!(height(&app)?, Points(842.)); // sign-in
     home(&mut app)?;
-    report(&mut app, "xen:tabs")?;
+    report(&mut app, "xen:home-tabs")?;
     assert_eq!(height(&app)?, Points(866.));
     app.wait(Duration::from_secs(3))?;
     assert_eq!(height(&app)?, Points(866.)); // the loading indicator overlays the feed
+    report(&mut app, "xen:ready")?;
+    assert_eq!(height(&app)?, Points(890.));
+    assert_eq!(
+        app.screen().layout("id:x.com")?.unwrap().bounds.origin.y,
+        Points(0.)
+    );
     app.set_environment("keyboard", |env| env.keyboard_height = Points(320.))?;
     assert_eq!(height(&app)?, Points(546.));
     app.set_environment("close keyboard", |env| env.keyboard_height = Points(0.))?;
+    assert_eq!(height(&app)?, Points(890.));
+    report(&mut app, "xen:tabs")?;
     assert_eq!(height(&app)?, Points(866.));
     report(&mut app, "xen:no-tabs")?;
     assert_eq!(height(&app)?, Points(842.));
-    report(&mut app, "xen:tabs")?;
+    report(&mut app, "xen:home-tabs")?;
+    navigate(&mut app, "https://x.com/explore")?;
+    report(&mut app, "xen:home-tabs")?; // late message from Home
+    assert_eq!(height(&app)?, Points(866.));
     navigate(&mut app, "https://x.com/settings")?;
     assert_eq!(height(&app)?, Points(842.));
     Ok(())

@@ -1,8 +1,8 @@
 {
   "name": "Xen",
   "id": "dev.kosumi.xen",
-  "version": "0.6.16",
-  "build": 23,
+  "version": "0.6.17",
+  "build": 24,
   "rust": ".",
   "root": "App",
   "appearance": "system",

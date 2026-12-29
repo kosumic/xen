@@ -11,6 +11,8 @@ function fitMobileNavigation(css) {
   const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
   const timelines = '[role="tablist"],[data-pinned-timeline]';
   const header = pageHeader + ',' + timelines;
+  const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
+  const panels = menus + ',dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[data-testid="sheetDialog"]';
   const navigation = 'nav,[role="navigation"]';
   const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
   const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
@@ -21,7 +23,8 @@ function fitMobileNavigation(css) {
   const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
   let nav, fab, path, style, pending = false, typing = false;
-  let scroller, anchor = 0;
+  let scroller, anchor = 0, lastY = 0;
+  let masthead, layer, events, panel, inset = 0, travel = 0, collapse = 0;
   const marks = [];
 
   function mark(node, name) {
@@ -91,13 +94,92 @@ function fitMobileNavigation(css) {
     if (!nav) return;
     document.documentElement.setAttribute("data-xen-nav", "shown");
     scroller = document;
-    anchor = Math.max(0, scrollY);
+    lastY = anchor = Math.max(0, scrollY);
+    moveHeader(0);
   }
 
-  // Only the presence of the phone controls crosses the bridge. A hidden
-  // strip still owns the inset, so scrolling never resizes the WebView.
+  // The header tracks the feed pixel for pixel, even on a short reversal.
+  // Cache its travel so scrolling only changes a transform on the header.
+  function moveHeader(distance) {
+    collapse = Math.max(0, Math.min(travel, distance));
+    layer?.style.setProperty("--xen-collapse", collapse + "px");
+  }
+
+  function measureHeader() {
+    if (!masthead) return;
+    const hidden = travel && collapse === travel;
+    travel = inset + masthead.getBoundingClientRect().height + (events?.getBoundingClientRect().height || 0);
+    moveHeader(hidden ? travel : collapse);
+  }
+  const headerSize = new ResizeObserver(measureHeader);
+
+  function setTop(top) {
+    if (inset === top) return;
+    inset = top;
+    const root = document.documentElement;
+    root.toggleAttribute("data-xen-status", top > 0);
+    if (top) root.style.setProperty("--xen-top", top + "px");
+    else root.style.removeProperty("--xen-top");
+    measureHeader();
+  }
+
+  function visiblePanel(node) {
+    if (node.closest('article,form,[inert],[aria-hidden="true"]')) return false;
+    if (node.checkVisibility && !node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width >= 2 && rect.height >= 2 && rect.bottom > 0 && rect.top < innerHeight &&
+      rect.right > 0 && rect.left < innerWidth && getComputedStyle(node).visibility === "visible";
+  }
+
+  function fitHeader(bar) {
+    let next, host, row;
+    if (document.documentElement.hasAttribute("data-xen-home")) {
+      for (const node of document.querySelectorAll(pageHeader)) {
+        if (node.closest(outside) || node.contains(bar) || !node.querySelector(timelines)) continue;
+        if (getComputedStyle(node).position === "fixed") {
+          host = node;
+        } else {
+          // X reserves space with an in-flow header, but puts the actual
+          // tabs and an optional live-events strip in a fixed layer.
+          const parent = node.parentElement;
+          if (!node.matches('[data-testid="TopNavBar" i]') || parent.contains(bar) ||
+              getComputedStyle(parent).position !== "fixed") continue;
+          host = parent;
+          const sibling = node.nextElementSibling;
+          if (sibling?.querySelector(navigation) && getComputedStyle(sibling).position === "absolute") row = sibling;
+        }
+        next = node;
+        break;
+      }
+    }
+    const overlay = next && Array.from(document.querySelectorAll(panels)).find(visiblePanel);
+    if (next === masthead && layer === host && events === row && panel === overlay) return false;
+    headerSize.disconnect();
+    masthead?.removeAttribute("data-xen-header");
+    events?.removeAttribute("data-xen-events");
+    layer?.removeAttribute("data-xen-stack");
+    layer?.style.removeProperty("--xen-collapse");
+    masthead = next;
+    layer = host;
+    events = row;
+    if (masthead) {
+      if (layer !== masthead) layer.setAttribute("data-xen-stack", "");
+      masthead.setAttribute("data-xen-header", "");
+      headerSize.observe(masthead);
+      if (events) {
+        events.setAttribute("data-xen-events", "");
+        headerSize.observe(events);
+      }
+      measureHeader();
+    }
+    panel = overlay;
+    if (!masthead || panel) setTop(0);
+    return true;
+  }
+
+  // A hidden strip still owns the inset. No scroll events cross the bridge.
   function reportTabs() {
-    window.nsh?.postMessage(nav ? "xen:tabs" : "xen:no-tabs");
+    window.nsh?.postMessage(!nav ? "xen:no-tabs" : masthead && !panel ? "xen:home-tabs" : "xen:tabs");
   }
 
   // Some phone layouts end an independently scrolling timeline above the
@@ -163,11 +245,13 @@ function fitMobileNavigation(css) {
     const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
     const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
     root.toggleAttribute("data-xen-home", !!bar && /^\/home\/?$/.test(path));
+    const headerChanged = fitHeader(bar);
     fitFeed();
     if (nav === bar && fab === button && marks.every(([node, name, parent]) => node.isConnected &&
         node.parentElement === parent && (name !== "data-xen-wrap" || controlsOnly(node)))) {
       if (nav && !style.isConnected) document.head.append(style);
       if (changed) show();
+      if (headerChanged) reportTabs();
       return;
     }
     // Reading layout with the controls briefly unstyled would replay the
@@ -219,9 +303,11 @@ function fitMobileNavigation(css) {
             !target.querySelector('main,article')) return;
       }
       scroller = target;
-      anchor = 0;
+      lastY = anchor = 0;
     }
     const y = Math.max(0, target === document ? scrollY : target.scrollTop);
+    if (masthead && !panel) moveHeader(y ? collapse + y - lastY : 0);
+    lastY = y;
     if (y > 8 && Math.abs(y - anchor) < 12) return;
     const state = y <= 8 || y < anchor ? "shown" : "hidden";
     const root = document.documentElement;
@@ -239,13 +325,8 @@ function fitMobileNavigation(css) {
           !stack?.canGoBack || !stack.currentEntry || !stack.traverseTo) return false;
       const previous = stack.entries()[stack.currentEntry.index - 1];
       if (!previous?.sameDocument || previous.url !== location.href) return false;
-      const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
       for (const menu of document.querySelectorAll(menus)) {
-        if (menu.closest('article,form,[inert],[aria-hidden="true"],[role="alertdialog"]')) continue;
-        if (menu.checkVisibility && !menu.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
-        const rect = menu.getBoundingClientRect();
-        if (rect.width < 2 || rect.height < 2 || rect.bottom <= 0 || rect.top >= innerHeight ||
-            rect.right <= 0 || rect.left >= innerWidth || getComputedStyle(menu).visibility !== "visible") continue;
+        if (menu.closest('[role="alertdialog"]') || !visiblePanel(menu)) continue;
         // Leave dismissal to the site's own history handler. Never guess
         // which button would dismiss a sheet or walk back through login.
         stack.traverseTo(previous.key);
@@ -258,10 +339,11 @@ function fitMobileNavigation(css) {
       if (nav && nav.isConnected && !blocked.test(location.pathname)) reportTabs();
       schedule();
     },
-    setInsets(bottom, keyboard) {
+    setInsets(bottom, keyboard, top = 0) {
       const root = document.documentElement;
       root.style.setProperty("--xen-bottom", bottom + "px");
       root.toggleAttribute("data-xen-keyboard", keyboard);
+      setTop(masthead && !keyboard && !panel ? top : 0);
       if (typing === keyboard) return;
       typing = keyboard;
       if (typing) requestAnimationFrame(revealEditor);
@@ -285,10 +367,19 @@ function fitMobileNavigation(css) {
   new MutationObserver(changes => {
     if (pending || !phone.matches) return;
     if (path !== location.pathname || (nav && !nav.isConnected) || (fab && !fab.isConnected) ||
-        (feed && !feed.isConnected)) return schedule();
+        (feed && !feed.isConnected) || (masthead && !masthead.isConnected) ||
+        (events && !events.isConnected) || (panel && !panel.isConnected)) return schedule();
     if (blocked.test(path)) return;
+    const homePage = document.documentElement?.hasAttribute("data-xen-home");
     for (const change of changes) {
       if (nav && (nav.contains(change.target) || change.target.closest?.("[data-xen-wrap]"))) return schedule();
+      if (homePage && !change.target.closest?.("article")) {
+        if (layer?.contains(change.target)) return schedule();
+        const watch = header + "," + panels;
+        for (const added of change.addedNodes) {
+          if (added.nodeType === 1 && (added.matches(watch) || added.querySelector(watch))) return schedule();
+        }
+      }
       if (awaitingFeed) {
         for (const added of change.addedNodes) {
           if (added.nodeType === 1 && (added.matches(primary + ",article") ||

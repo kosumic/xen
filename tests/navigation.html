@@ -266,20 +266,39 @@
         header.style.cssText = "position:fixed;inset:0 0 auto;z-index:20;background:#222";
         header.innerHTML = '<button aria-label="Profile">Me</button><div role="tablist"><button role="tab" data-pinned-timeline>For you</button></div>';
         const profile = header.querySelector("button");
-        const atTop = () => near(rect(header).top, 0) && tapped(profile);
+        const fit = window[Symbol.for("dev.kosumi.xen.navigation")];
+        const status = Number(document.documentElement.dataset.statusInset || 68);
+        const first = rect(main).top + scrollY;
+        const atTop = () => near(rect(header).top, status) && tapped(profile);
         scrollTo(0, 9);
         layer.append(header);
+        await settle();
+        // A standalone fixture simulates the host's measured status inset.
+        if (typeof fitMobileNavigation === "function") fit.setInsets(0, false, status);
+        scrollTo(0, 0);
         await settle(atTop);
         check(atTop(), "profile should stay at the top when the header joins the tab wrapper");
+        check(near(rect(main).top, first + status), "the status inset should be applied once to the start of the feed");
         check(raised() && tapped(nav.querySelector("a")), "header obscured the Home tab");
         layer.style.transform = "translateZ(0)";
         layer.style.backdropFilter = "blur(4px)";
         await settle();
         check(atTop() && tapped(nav.querySelector("a")), "an animated parent moved the header over Home");
-        scrollTo(0, 120);
+        const expanded = rect(header).bottom;
+        scrollTo(0, 7);
+        await settle();
+        check(near(rect(header).bottom, expanded - 7) && raised(), "a short scroll should move just the header");
+        scrollTo(0, 70);
         await settle(lowered);
         hidden();
+        check(near(rect(header).bottom, expanded - 70), "the header should stop partway with the feed");
+        scrollTo(0, 64);
+        await settle();
+        check(near(rect(header).bottom, expanded - 64), "a small reversal should reveal exactly that much header");
+        scrollTo(0, 320);
+        await settle(lowered);
         check(rect(header).bottom <= 1, "timeline selector should leave through the top on scroll");
+        check(rect(main).top < 0 && near(rect(main).top, first + status - 320), "posts should scroll under the status bar");
         // Move both controls mid-scroll and then reverse direction. The
         // page may also have left a stale translation on the header.
         document.body.append(header, bar);
@@ -287,7 +306,10 @@
         header.style.transform = "translateY(calc(100vh - 80px))";
         await settle();
         check(lowered() && rect(header).bottom <= 1, "remounting controls brought them back mid-scroll");
-        scrollTo(0, 70);
+        scrollTo(0, 275);
+        await settle(raised);
+        check(near(rect(header).bottom, 45) && raised(), "the selector should reappear progressively from the top");
+        scrollTo(0, 40);
         await settle(() => raised() && atTop());
         check(atTop() && tapped(nav.querySelector("a")), "reversing scroll should restore both controls to their own edges");
         layer.append(header, bar, holder);
@@ -297,6 +319,87 @@
         document.body.append(bar, holder);
         scrollTo(0, 0);
         layer.remove();
+        await settle(raised);
+        check(near(rect(main).top, first), "a removed header should leave no extra space");
+
+        // X also mounts a relative toolbar in its own fixed container,
+        // separate from the regular header in front of the posts.
+        const fixed = document.createElement("div");
+        fixed.style.cssText = "position:fixed;inset:0 0 auto;z-index:12";
+        fixed.innerHTML = `
+          <div data-testid="TopNavBar" style="position:relative;background:#222">
+            <button style="height:58px">Account</button>
+            <div role="tablist"><button role="tab" style="height:58px">Following</button></div>
+          </div>`;
+        const toolbar = fixed.firstElementChild;
+        const insetReady = async () => {
+          await settle();
+          if (typeof fitMobileNavigation === "function") fit.setInsets(0, false, status);
+          await settle(() => near(rect(toolbar).top, status));
+        };
+        document.body.append(fixed);
+        await insetReady();
+        check(near(rect(toolbar).top, status) && tapped(toolbar.querySelector("button")),
+          "the account button should be below the system icons");
+
+        // A live event can arrive after the first post. X moves that row
+        // independently and keeps its pull-to-refresh arrow behind it.
+        const spacer = find("body > header");
+        spacer.style.cssText = "position:relative;height:178px";
+        const arrow = document.createElement("div");
+        arrow.style.cssText = "position:absolute;bottom:14px;left:45%;width:10%;height:34px";
+        arrow.textContent = "↓";
+        spacer.append(arrow);
+        const live = document.createElement("div");
+        live.style.cssText = "position:absolute;inset:0 0 auto;height:62px;transform:translateY(116px)";
+        live.innerHTML = `
+          <div style="position:relative;overflow:hidden;height:62px">
+            <div style="position:absolute;inset:-62px 0 auto;padding-top:62px">
+              <nav><button style="width:100%;height:62px">Live event</button></nav>
+            </div>
+          </div>`;
+        fixed.append(live);
+        const aligned = () => near(rect(live).top, rect(toolbar).bottom) &&
+          near(rect(live).bottom, rect(main).top) && tapped(toolbar.querySelector('[role="tab"]')) &&
+          tapped(live.querySelector("button")) && !tapped(arrow);
+        await settle(aligned);
+        check(aligned(), "the live event should cover the idle arrow and leave the timeline selector tappable");
+        live.style.transform = "translateY(0)";
+        live.querySelector(":scope > div > div").style.transform = "translateY(-62px)";
+        scrollTo(0, 53);
+        await settle(lowered);
+        check(aligned(), "a partial scroll should keep the event, selector and feed together");
+        scrollTo(0, 320);
+        await settle();
+        check(rect(live).bottom <= 1, "the live row should leave with the header");
+        scrollTo(0, 0);
+        await settle(raised);
+        check(aligned(), "the live row should return below the tabs");
+        live.remove();
+        arrow.remove();
+        spacer.removeAttribute("style");
+        await settle();
+        scrollTo(0, 310);
+        await settle(lowered);
+        toolbar.querySelector("button").style.height = "82px";
+        await settle();
+        check(rect(toolbar).bottom <= 1, "a taller hidden toolbar should stay offscreen");
+        scrollTo(0, 240);
+        await settle(raised);
+        check(near(rect(toolbar).bottom, 70), "the resized toolbar should follow a reversal");
+        scrollTo(0, 0);
+        await settle(() => near(rect(toolbar).top, status));
+        document.body.append(menu);
+        await settle(() => near(rect(main).top, first));
+        check(near(rect(toolbar).top, 0) && near(rect(main).top, first), "a dialog needs the normal safe viewport");
+        menu.remove();
+        await insetReady();
+        check(near(rect(toolbar).top, status), "dismissing a dialog should restore the Home inset");
+        go("/explore");
+        await settle(() => near(rect(main).top, first));
+        check(near(rect(toolbar).top, 0) && near(rect(main).top, first), "Explore should keep the normal viewport with the same bottom tabs");
+        fixed.remove();
+        go("/home");
         await settle(raised);
 
         // A drawer can have its own history entry without changing /home.
@@ -424,6 +527,8 @@
   } catch (error) {
     result.textContent = "FAIL after " + count + " · " + error.message;
     result.style.background = "#ac1b2c";
+    result.style.top = "35%";
+    result.style.zIndex = 10001;
     throw error;
   } finally {
     if (!demo) console.info(result.textContent);

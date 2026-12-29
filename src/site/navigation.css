@@ -22,21 +22,64 @@
   padding-bottom: var(--xen-feed-pad) !important;
 }
 
-/* Keep the Home timeline selector on the top edge, even if the site
-   translates its header while the bottom controls are being replaced. */
-:root[data-xen-home] :is(
-  header,[data-page-header],[data-testid="TopNavBar" i],[role="banner"]
-):has([role="tablist"],[data-pinned-timeline]):not(article *,[role="dialog"] *,aside *,:has([data-xen-tabs])) {
-  top: 0 !important;
-  bottom: auto !important;
-  translate: none !important;
-  transform: var(--xen-header-move, none) !important;
-  transition: transform var(--xen-time) ease-out !important;
+/* Only the start of the feed needs an inset. The posts themselves can
+   scroll all the way to the top, behind Android's clock and camera. */
+:root[data-xen-status] body {
+  padding-top: var(--xen-top) !important;
 }
-:root[data-xen-home][data-xen-nav="hidden"] { --xen-header-move: translateY(-100%) }
-:root[data-xen-home] [data-xen-wrap] :is(header,[data-page-header],[data-testid="TopNavBar" i],[role="banner"]):has([role="tablist"],[data-pinned-timeline]) {
+:root[data-xen-status]::after {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--xen-top);
+  pointer-events: none;
+  z-index: 10000;
+  background: color-mix(in srgb, var(--xen-surface) 56%, transparent);
+  backdrop-filter: blur(6px);
+  mask-image: linear-gradient(black 65%, transparent);
+}
+
+/* The header and its backdrop slide together. A transition here would
+   lag behind the finger and keep moving after the feed stops. */
+:root[data-xen-home] :is([data-xen-header],[data-xen-stack]) {
+  top: var(--xen-top, 0px) !important;
+  bottom: auto !important;
+}
+:root[data-xen-home] [data-xen-stack] > [data-xen-header] {
+  top: 0 !important;
+}
+:root[data-xen-home] :is([data-xen-header],[data-xen-events]) {
+  translate: none !important;
+  transform: translateY(calc(0px - var(--xen-collapse, 0px))) !important;
+  transition: none !important;
+}
+/* X places live events in an absolute sibling below the selector. Keep
+   the row there as both slide over the pull-to-refresh indicator. */
+:root[data-xen-home] [data-xen-events] {
+  top: 100% !important;
+  background: color-mix(in srgb, var(--xen-surface) 72%, transparent);
+  backdrop-filter: blur(14px);
+}
+:root[data-xen-home] [data-xen-events] > div > div:has(nav) {
+  transform: none !important;
+  transition: none !important;
+}
+:root[data-xen-home] [data-xen-wrap] [data-xen-header] {
   position: fixed !important;
   inset-inline: 0 !important;
+}
+:root[data-xen-status] [data-xen-header] {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+:root[data-xen-status] [data-xen-header]::before {
+  content: "";
+  position: absolute;
+  inset: calc(0px - var(--xen-top)) 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--xen-surface) 72%, transparent);
+  backdrop-filter: blur(14px);
 }
 
 /* An animated or blurred ancestor would become the containing block for

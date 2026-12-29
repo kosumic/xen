@@ -49,6 +49,13 @@ enum Screen {
     Failed(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PhoneLayout {
+    Page,
+    BottomTabs,
+    HomeTimeline,
+}
+
 #[derive(Clone, Copy)]
 struct Browser {
     owner: Owner,
@@ -57,7 +64,7 @@ struct Browser {
     page: Stored<Option<Page>>,
     protected: Stored<bool>,
     signing_in: Stored<bool>,
-    phone_tabs: Signal<bool>,
+    phone_layout: Signal<PhoneLayout>,
     back_available: Stored<bool>,
     menu_back: Stored<(u64, Option<bool>)>,
     preview: preview::Preview,
@@ -73,7 +80,7 @@ impl Browser {
             self.pending_post.replace(None);
         }
         self.page.replace(None);
-        self.phone_tabs.set(false);
+        self.phone_layout.set(PhoneLayout::Page);
         self.protected.replace(true);
         self.back_available.replace(false);
         self.notice.set(None);
@@ -260,7 +267,9 @@ impl Browser {
             return;
         }
         if page.protected() || loading {
-            self.phone_tabs.set(false);
+            self.phone_layout.set(PhoneLayout::Page);
+        } else if page != Page::Home && self.phone_layout.get() == PhoneLayout::HomeTimeline {
+            self.phone_layout.set(PhoneLayout::BottomTabs);
         }
         if page.protected() {
             self.pending_post.replace(None);
@@ -343,18 +352,33 @@ impl Browser {
         }
     }
 
+    // Keep native startup UI and editors below the system icons. On live
+    // Home the page keeps its own controls clear of the status bar.
+    fn under_status_bar(self) -> bool {
+        matches!(self.screen.get(), Screen::Website(_))
+            && self.phone_layout.get() == PhoneLayout::HomeTimeline
+            && self.waiting.get().is_none()
+            && !self.preview.showing()
+            && keyboard_height().0 == 0.
+    }
+
     fn website(self, initial: &'static str) -> View {
         self.signing_in.replace(initial == login::LOGIN);
         effect(move || self.update_playback());
-        // Only a recognized mobile tab bar can take over the bottom inset.
-        // Older WebViews do not expose it through env(safe-area-inset-bottom).
+        // Older WebViews do not expose the system insets through CSS.
+        // Scrolling changes neither the insets nor the WebView's bounds.
         effect(move || {
-            if self.phone_tabs.get() {
+            if self.phone_layout.get() != PhoneLayout::Page {
                 let bottom = safe_area().bottom.0;
+                let top = if self.under_status_bar() {
+                    safe_area().top.0
+                } else {
+                    0.
+                };
                 let typing = keyboard_height().0 > 0.;
                 self.view.inject_java_script(format!(
                     "if (window === window.top && location.origin === 'https://x.com') \
-                     window[Symbol.for('dev.kosumi.xen.navigation')]?.setInsets({bottom}, {typing});"
+                     window[Symbol.for('dev.kosumi.xen.navigation')]?.setInsets({bottom}, {typing}, {top});"
                 ));
             }
         });
@@ -420,7 +444,7 @@ impl Browser {
             // Reserve the gesture area on ordinary pages without cropping
             // the cached timeline covering this WebView on startup.
             .mb(move || {
-                if self.phone_tabs.get() {
+                if self.phone_layout.get() != PhoneLayout::Page {
                     px(0.)
                 } else {
                     px((safe_area().bottom.0 - keyboard_height().0).max(0.))
@@ -446,10 +470,16 @@ impl Browser {
                 if message == "xen:video-attached" {
                     self.update_playback();
                 }
-                if matches!(message, "xen:tabs" | "xen:no-tabs") {
-                    let active = message == "xen:tabs" && !self.protected.get();
-                    if self.phone_tabs.get() != active {
-                        self.phone_tabs.set(active);
+                if matches!(message, "xen:tabs" | "xen:home-tabs" | "xen:no-tabs") {
+                    let layout = if self.protected.get() || message == "xen:no-tabs" {
+                        PhoneLayout::Page
+                    } else if message == "xen:home-tabs" && self.page.get() == Some(Page::Home) {
+                        PhoneLayout::HomeTimeline
+                    } else {
+                        PhoneLayout::BottomTabs
+                    };
+                    if self.phone_layout.get() != layout {
+                        self.phone_layout.set(layout);
                     }
                 }
                 if message == "xen:ready" || message.starts_with("xen:ready:") {
@@ -651,7 +681,7 @@ pub fn root() -> View {
         page: stored(None),
         protected: stored(true),
         signing_in: stored(false),
-        phone_tabs: signal(false),
+        phone_layout: signal(PhoneLayout::Page),
         back_available: stored(false),
         menu_back: stored((0, None)),
         preview: preview::Preview::new(),
@@ -674,7 +704,13 @@ pub fn root() -> View {
     view()
         .flex_1()
         .bg(BACKGROUND)
-        .pt_safe_area()
+        .pt(move || {
+            if app.under_status_bar() {
+                px(0.)
+            } else {
+                safe_area().top
+            }
+        })
         .pb(move || {
             if matches!(app.screen.get(), Screen::Website(_)) {
                 keyboard_height()

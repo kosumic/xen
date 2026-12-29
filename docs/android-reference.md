@@ -23,6 +23,14 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Scrolling on Home in Xen 0.6.17
+
+In the supplied Pixel recording, the bottom edge of the expanded header sits at y = 396 on a 960 × 2142 display. I tracked the underline below the selected timeline and compared its motion with the posts. Across 198 moving frames with the header partly visible, their vertical displacements agreed within one pixel. The header could stop partway through a swipe. A blur remained at the top after the tabs scrolled out of view.
+
+On a recognized phone Home timeline, [Xen](../src/site/mod.rs) now lets the live page fill the status bar area. The [header](../src/site/navigation.js) follows the scroll distance up to its measured height plus the system inset. The bottom tabs keep their own threshold. The expanded header uses X’s actual controls, so its height can vary with text size and live events. The first post clears the expanded header. Later posts scroll behind the clock and battery. Cached Home, sign-in, menus and editors keep their normal top inset.
+
+On the Pixel 9 Pro, a short swipe moved both the selector and the start of the feed by 160 px. A longer swipe revealed posts behind the status icons. X also placed a live event in a separate layer. Moving only the selector left the event over the tabs and exposed the pull-to-refresh arrow. With both rows moving together, the tabs ended at y = 414 and the event appeared at y = 436–524. The arrow remained in the page but was no longer visible at rest. The compose button still cleared the bottom tabs by 36 px.
+
 ## Compose and Home startup in Xen 0.6.16
 
 On a Pixel 9 Pro at 960 × 2142, X put its compose link inside a dedicated `aside` in a translated container. Xen 0.6.15 treated every `aside` as a sidebar and left the pencil at y = 1953–2094 while the tabs moved. Direct Messages occupied y = 1962–2088. The [navigation code](../src/site/navigation.js) now recognizes X’s floating button inside its own container and removes the parent translation. An aside with other actions keeps its original layout.

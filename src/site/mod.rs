@@ -20,6 +20,8 @@ const PAGE_SCRIPT: &str = concat!(
     "\nfitMobileNavigation(`",
     include_str!("navigation.css"),
     "`);\n",
+    include_str!("autoplay.js"),
+    "\n",
     include_str!("video.js"),
     "\nkeepInlineVideoPlaying();\n",
     include_str!("accounts.js"),
@@ -244,6 +246,7 @@ impl Browser {
         if self.protected.replace(enabled) == enabled {
             return;
         }
+        self.update_playback();
         self.owner.run(|| {
             spawn(async move {
                 // A redirect may already have changed the destination.
@@ -323,11 +326,30 @@ impl Browser {
         // X can switch from sign-in to the timeline without a document load.
         if page != Page::Login {
             self.view.inject_java_script(PAGE_SCRIPT);
+            self.update_playback();
+        }
+    }
+
+    // The page can still report itself visible underneath Saved Home. Only
+    // allow Xen to start a clip when the user can see the live timeline.
+    fn update_playback(self) {
+        let active = lifecycle() == nsh_core::platform::Lifecycle::Active
+            && keyboard_height().0 == 0.
+            && self.waiting.get().is_none()
+            && !self.preview.showing()
+            && !self.protected.get();
+        let autoplay = active && !network().constrained;
+        if self.view.node().is_some() {
+            self.view.inject_java_script(format!(
+                "if (window === window.top && location.origin === 'https://x.com') \
+                 window[Symbol.for('dev.kosumi.xen.video')]?.setActive({active}, {autoplay});"
+            ));
         }
     }
 
     fn website(self, initial: &'static str) -> View {
         self.signing_in.replace(initial == login::LOGIN);
+        effect(move || self.update_playback());
         // Only a recognized mobile tab bar can take over the bottom inset.
         // Older WebViews do not expose it through env(safe-area-inset-bottom).
         effect(move || {
@@ -425,6 +447,9 @@ impl Browser {
             .on_message(move |message: &str| {
                 // Session state and screenshot protection come exclusively
                 // from Android navigation, never from the page bridge.
+                if message == "xen:video-attached" {
+                    self.update_playback();
+                }
                 if matches!(message, "xen:tabs" | "xen:no-tabs") {
                     let active = message == "xen:tabs" && !self.protected.get();
                     if self.phone_tabs.get() != active {

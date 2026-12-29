@@ -1,22 +1,21 @@
-// Some inline players pause as the feed moves. Remember only a clip that
-// was playing when the finger went down. Never start a new post on scroll.
+// Autoplay selects a new clip after scrolling settles. Swipe recovery can
+// only resume the clip that was playing when the finger went down.
 function keepInlineVideoPlaying() {
   const key = Symbol.for("dev.kosumi.xen.video");
-  if (window[key]) return;
-  window[key] = true;
+  if (window[key]) return window[key].refresh();
 
   const passive = { capture: true, passive: true };
-  const post = 'article,[data-testid="tweet"]';
+  const post = 'article,[role="article"],[data-testid="tweet"]';
   const player = '[data-testid="videoPlayer"],[data-testid="videoComponent"]';
-  const overlay = 'dialog,form,[role="dialog"],[aria-modal="true"],[role="menu"]';
+  const overlay = 'dialog,form,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[data-slot="xds-menu-content"]';
   const videos = document.getElementsByTagName("video");
-  let swipe, timeout, settled;
+  let active = false, swipe, timeout, settled;
 
   function feed() {
     const root = document.documentElement;
     // Home can briefly unmount its tabs while the feed is moving.
     const mobileHome = /^\/home\/?$/.test(location.pathname) && matchMedia("(max-width: 511.98px)").matches;
-    return (mobileHome || root.hasAttribute("data-xen-nav")) &&
+    return active && (mobileHome || root.hasAttribute("data-xen-nav")) &&
       !root.hasAttribute("data-xen-keyboard") && !document.hidden &&
       !document.fullscreenElement && !document.pictureInPictureElement;
   }
@@ -27,15 +26,14 @@ function keepInlineVideoPlaying() {
     return video.closest(post) || video.closest(player);
   }
 
-  function visible(video, owner) {
-    if (!owner || video.closest(overlay) || video.ended || video.error || video.seeking) return false;
-    const rect = video.getBoundingClientRect();
+  function visible(video, owner, rect = video.getBoundingClientRect()) {
+    if (!owner || video.closest(overlay) || video.ended || video.error) return false;
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
     if (right <= left || bottom <= top ||
         (right - left) * (bottom - top) < .6 * rect.width * Math.min(rect.height, innerHeight)) return false;
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-    return owner.contains(hit) && !hit.closest(overlay) && ownerOf(hit) === owner;
+    return !!hit && owner.contains(hit) && !hit.closest(overlay) && ownerOf(hit) === owner;
   }
 
   function cancel() {
@@ -46,7 +44,7 @@ function keepInlineVideoPlaying() {
   }
 
   function current({ video, owner, src, stream, path }) {
-    return location.pathname === path && video.isConnected && video.currentSrc === src &&
+    return location.pathname === path && !video.seeking && video.isConnected && video.currentSrc === src &&
       video.srcObject === stream && ownerOf(video) === owner && visible(video, owner);
   }
 
@@ -91,7 +89,7 @@ function keepInlineVideoPlaying() {
     if (e.touches.length !== 1 || !videos.length || !feed() || e.target.closest?.(overlay)) return;
     const touch = e.touches[0];
     for (const video of videos) {
-      if (video.readyState < 2) continue;
+      if (video.readyState < 2 || video.seeking) continue;
       // A second short swipe can arrive before the first recovery. Carry
       // just that pending clip, and require another scroll before resuming.
       if (video.paused && !(previous?.video === video && previous.vertical &&
@@ -151,4 +149,15 @@ function keepInlineVideoPlaying() {
   window.addEventListener("blur", cancel);
   window.addEventListener("pagehide", cancel);
   window.addEventListener("popstate", cancel);
+
+  const playback = timelinePlayback({videos, post, player, feed, ownerOf, visible, passive});
+  window[key] = {
+    refresh: playback.refresh,
+    setActive(enabled, autoplay) {
+      active = enabled;
+      if (!active) cancel();
+      playback.setActive(enabled, autoplay);
+    }
+  };
+  window.nsh?.postMessage("xen:video-attached");
 }

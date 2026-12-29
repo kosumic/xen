@@ -19,9 +19,21 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
 | Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
 | Reading and posting | Dedicated activities handle profiles, post detail, search filters, bookmarks, drafts, composition and image editing. | Use the corresponding website screens when available. Native draft storage and photo editing can differ. |
-| Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play media through WebView. Xen has no independent background player or native offline video library. |
+| Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play inline videos muted through WebView, with a speaker to control sound. Xen has no independent background player or offline video library. |
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
+
+## Timeline video in Xen 0.6.10
+
+The Android package above defines a 24 dp timeline audio button with a 14 dp icon, a 12 dp side margin and an 8 dp bottom margin. Its background is 50% black. X also ships a separate duration badge layout. Xen follows the reported speaker-only layout. The visible circle has a 48 dp tap target that stays inside the video.
+
+In Xen 0.6.9 [swipe recovery](../src/site/video.js) required a clip to be playing when the gesture started. [Timeline playback](../src/site/autoplay.js) now waits 180 ms after scrolling settles and checks that at least 60% of the clip is visible, counting at most one viewport of its height. An existing player takes priority. Otherwise Xen selects the eligible player nearest the center. When that player moves out of view Xen pauses playback it started. A newly selected clip starts muted.
+
+The page supplies the media and still handles taps on the video itself. Xen adds a speaker only when needed. It leaves browser controls and X’s own audio controls in place. It never follows a poster link to find a source or repeatedly retries a refused start. Saved Home contains no playable video.
+
+In an Android 16 emulator with WebView 133, the same local MP4 with no page controls stayed at 0.0 seconds on 0.6.9. On 0.6.10 it advanced from 2.8 to 5.8 seconds with one start, zero taps and sound off. The test used generated posts and a test tone. It did not use a signed-in X account. [The autoplay checks](../tests/autoplay.html) also cover scrolling within a nested feed, moving a post after layout, and a recycled player waiting for a new source.
+
+Tapping the speaker started Android’s 44.1 kHz media output. The clip continued with sound enabled after a short swipe, and a longer swipe brought in a second clip that started muted. Neither gesture opened a post. An early fixed-position speaker briefly slipped below the video during a fast swipe. The final button scrolls with the feed. In the 720 × 1606 recording, its icon center stayed 33 to 35.5 pixels above the video’s lower edge across the 218 frames where both could be measured.
 
 ## Saved Home in Xen 0.6.9
 

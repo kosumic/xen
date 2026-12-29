@@ -1,7 +1,8 @@
 //! One WebView owns all X screens. Rust handles Android navigation, local
-//! session recovery and load errors. Rust never parses posts or credentials.
+//! session recovery, load errors and a local cache. Only X handles credentials.
 #[cfg(target_os = "android")]
 mod android;
+mod cache;
 mod login;
 mod preview;
 #[cfg(all(test, not(target_os = "android")))]
@@ -31,17 +32,18 @@ const BLUE: AdaptiveColor = AdaptiveColor::rgb(0x006fb9, 0x1d9bf0);
 const SLOW_START_SECONDS: u8 = 8;
 
 // Android can finish the document while X is still showing its logo. Ask
-// only whether interactive UI is visible, never for text or form values.
+// only whether the feed or some other interactive UI is visible.
 const CHECK_READY: &str = concat!(
     "(() => { if (window.top !== window || location.origin !== 'https://x.com') return;\n",
     include_str!("ready.js"),
-    "\nwatchStartup(() => window.nsh.postMessage('xen:ready')); })();"
+    "\nwatchStartup(posts => window.nsh.postMessage(posts ? 'xen:timeline-ready' : 'xen:ready')); })();"
 );
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Preparing,
     Website(&'static str),
+    Offline,
     Failed(&'static str),
 }
 
@@ -56,23 +58,48 @@ struct Browser {
     phone_tabs: Signal<bool>,
     back_available: Stored<bool>,
     menu_back: Stored<(u64, Option<bool>)>,
+    preview: preview::Preview,
+    waiting: Signal<Option<u8>>,
+    pending_post: Stored<Option<String>>,
     notice: Signal<Option<&'static str>>,
 }
 
 impl Browser {
     fn open(self) {
+        if !login::saved() {
+            self.preview.dismiss();
+            self.pending_post.replace(None);
+        }
         self.page.replace(None);
         self.phone_tabs.set(false);
         self.protected.replace(true);
         self.back_available.replace(false);
         self.notice.set(None);
+        self.waiting.set(Some(0));
         self.screen.set(Screen::Preparing);
         self.owner.run(|| {
             spawn(async move {
-                self.screen.set(match login::open().await {
-                    Ok(url) => Screen::Website(url),
-                    Err(message) => Screen::Failed(message),
-                });
+                let url = match login::open().await {
+                    Ok(url) => url,
+                    Err(message) => {
+                        self.pending_post.replace(None);
+                        self.preview.dismiss();
+                        self.screen.set(Screen::Failed(message));
+                        return;
+                    }
+                };
+                if url != login::HOME || self.pending_post.with(|post| post.is_some()) {
+                    self.preview.dismiss();
+                } else if !network().online() {
+                    // A known offline start needs no WebView or timeout.
+                    // Keep the normal recovery screen if Android evicted Home.
+                    self.preview.restore().await;
+                    self.screen.set(Screen::Offline);
+                    return;
+                } else {
+                    self.owner.run(|| spawn(self.preview.restore()));
+                }
+                self.screen.set(Screen::Website(url));
             })
         });
     }
@@ -129,6 +156,10 @@ impl Browser {
             dismiss_keyboard();
             return true;
         }
+        if self.preview.showing() && self.waiting.get().is_none() {
+            self.preview.dismiss();
+            return true;
+        }
         if !login::saved() {
             // Let Android close a public login form on Back.
             if !self.back_available.get()
@@ -180,10 +211,33 @@ impl Browser {
         true
     }
 
-    fn load(self, url: &'static str) {
+    fn load(self, url: &str) {
         dismiss_keyboard();
         self.view
-            .load(WebLoad::new(url, vec![]).expect("static X URL"));
+            .load(WebLoad::new(url, vec![]).expect("no custom request headers"));
+    }
+
+    fn open_cached(self, post: &cache::Post) {
+        if !network().online() {
+            self.notify("Reconnect to open this post on X.");
+            return;
+        }
+        let Some(url) = post.target().filter(|_| login::saved()) else {
+            return;
+        };
+        match self.screen.get() {
+            Screen::Preparing => (),
+            Screen::Website(_) => {
+                self.pending_post.replace(Some(url.clone()));
+                self.preview.dismiss();
+                self.waiting.set(Some(0));
+                self.load(&url);
+            }
+            Screen::Offline | Screen::Failed(_) => {
+                self.pending_post.replace(Some(url));
+                self.open();
+            }
+        }
     }
 
     fn protect_screen(self, enabled: bool) {
@@ -209,7 +263,10 @@ impl Browser {
         if page.protected() || loading {
             self.phone_tabs.set(false);
         }
-        // Discard the old image even if X immediately redirects away from
+        if page.protected() {
+            self.pending_post.replace(None);
+        }
+        // Discard the old cache even if X immediately redirects away from
         // sign-in, before Android finishes loading the login document.
         #[cfg(target_os = "android")]
         if page.protected()
@@ -285,15 +342,18 @@ impl Browser {
         });
         // Count only foreground seconds. None ends startup checks for this
         // WebView, including when returning from the background.
-        let waiting = signal(Some(0u8));
-        let preview = preview::Preview::start(initial);
+        let waiting = self.waiting;
+        let preview = self.preview;
         let reload = move || {
             preview.dismiss();
             waiting.set(Some(0));
-            self.load(initial);
+            // A stalled post should reopen the selected post, even when
+            // this WebView originally launched on Home.
+            let post = self.pending_post.get();
+            self.load(post.as_deref().unwrap_or(initial));
         };
         #[cfg(target_os = "android")]
-        let reply = stored(0u64);
+        let reply = stored(android::preview::Probe::default());
         // History-only navigations can skip both WebView callbacks. Keep the
         // URL classification local and pause the check in the background.
         spawn(async move {
@@ -304,10 +364,12 @@ impl Browser {
                 if lifecycle() != nsh_core::platform::Lifecycle::Active {
                     continue;
                 }
-                if let Some(seconds) = waiting.get() {
-                    if seconds < SLOW_START_SECONDS {
-                        waiting.set(Some(seconds + 1));
-                    }
+                if let Some(seconds) = waiting.get()
+                    && seconds < SLOW_START_SECONDS
+                {
+                    waiting.set(Some(seconds + 1));
+                }
+                if waiting.get().is_some() || preview.showing() {
                     if keyboard_height().0 > 0. {
                         preview.dismiss();
                     }
@@ -322,18 +384,23 @@ impl Browser {
                     }
                     self.navigated(page, status.can_go_back, status.progress < 100);
                     #[cfg(target_os = "android")]
-                    if waiting.get().is_none() {
+                    if waiting.get().is_none() && !preview.showing() {
                         recorder.tick(self, status.home_scroll, reply).await;
                     }
                 }
             }
         });
-        let x = web_view(initial.to_owned())
+        let destination = self
+            .pending_post
+            .get()
+            .filter(|_| initial == login::HOME)
+            .unwrap_or_else(|| initial.to_owned());
+        let x = web_view(destination)
             .test_id("x.com")
             .element_ref(&self.view)
             .flex_1()
             // Reserve the gesture area on ordinary pages without cropping
-            // the read-only Home preview covering this WebView on startup.
+            // Saved Home covering this WebView on startup.
             .mb(move || {
                 if self.phone_tabs.get() {
                     px(0.)
@@ -356,16 +423,17 @@ impl Browser {
             .injected_java_script_before_content(PAGE_SCRIPT.to_owned())
             .injected_java_script(PAGE_SCRIPT.to_owned())
             .on_message(move |message: &str| {
-                // No account or post data. Session state and screenshot
-                // protection still come from Android navigation.
+                // Session state and screenshot protection come exclusively
+                // from Android navigation, never from the page bridge.
                 if matches!(message, "xen:tabs" | "xen:no-tabs") {
                     let active = message == "xen:tabs" && !self.protected.get();
                     if self.phone_tabs.get() != active {
                         self.phone_tabs.set(active);
                     }
                 }
-                if message == "xen:ready" {
-                    preview.dismiss();
+                if matches!(message, "xen:ready" | "xen:timeline-ready") {
+                    self.pending_post.replace(None);
+                    preview.ready(message == "xen:timeline-ready");
                     waiting.set(None);
                 }
                 if let Some((ticket, result)) = message
@@ -378,20 +446,20 @@ impl Browser {
                     self.menu_back.replace((ticket, Some(result == "menu")));
                 }
                 if message == "xen:account-change" {
+                    self.pending_post.replace(None);
                     preview.dismiss();
                     #[cfg(target_os = "android")]
                     android::preview::clear();
                 }
                 #[cfg(target_os = "android")]
-                if let Some(ticket) = message
-                    .strip_prefix("xen:preview:")
-                    .and_then(|s| s.parse().ok())
-                {
-                    reply.replace(ticket);
+                if let Some(sample) = message.strip_prefix("xen:preview:") {
+                    reply.with(|probe| probe.receive(sample));
                 }
             })
             .on_navigation_state_change(move |event: &WebNavigation| {
                 let Some(page) = login::page(&event.url) else {
+                    self.pending_post.replace(None);
+                    preview.dismiss();
                     self.screen
                         .set(Screen::Failed("This page is outside x.com."));
                     return;
@@ -405,14 +473,25 @@ impl Browser {
                 }
             })
             .on_error(move |message: &str| {
+                self.pending_post.replace(None);
                 if message.contains("not granted") || message.contains("ERR_ACCESS_DENIED") {
                     self.notify("This link leaves x.com and can’t open in Xen.");
                 } else {
-                    self.screen.set(Screen::Failed(if !network().online() {
-                        "You’re offline. Reconnect and try again."
+                    if login::saved()
+                        && !self.signing_in.get()
+                        && matches!(self.page.get(), Some(Page::Home) | None)
+                    {
+                        self.owner.run(|| spawn(preview.restore()));
                     } else {
-                        "Check your connection and Android System WebView, then try again."
-                    }));
+                        preview.dismiss();
+                    }
+                    self.screen.set(if !network().online() {
+                        Screen::Offline
+                    } else {
+                        Screen::Failed(
+                            "Check your connection and Android System WebView, then try again.",
+                        )
+                    });
                 }
             });
         view()
@@ -432,15 +511,14 @@ impl Browser {
                         .child(action("Reload", reload))
                 },
             ))
-            .child(
-                view()
-                    .flex_1()
-                    .child(x)
-                    .child(preview.overlay(waiting, reload)),
-            )
+            .child(x)
             // The loading line must not resize the page or shift Saved Home.
             .child(when(
-                move || waiting.get().is_some_and(|s| s >= 2) && keyboard_height().0 == 0.,
+                move || {
+                    waiting.get().is_some_and(|s| s >= 2)
+                        && !preview.showing()
+                        && keyboard_height().0 == 0.
+                },
                 || {
                     let bar = view()
                         .absolute()
@@ -466,7 +544,7 @@ impl Browser {
             spawn(async move {
                 let answer = nsh_base::alert_dialog()
                     .title("Sign out of all accounts in Xen?")
-                    .description("Xen will clear its cookies, site data and saved Home preview on this device. You’ll stay signed in to other apps and browsers.")
+                    .description("Xen will clear its cookies, site data and saved Home posts on this device. You’ll stay signed in to other apps and browsers.")
                     .cancel("cancel", "Cancel")
                     .destructive("clear", "Sign out")
                     .close_on_backdrop_press(true)
@@ -484,15 +562,20 @@ impl Browser {
     }
 
     fn failure(self, message: &'static str) -> View {
-        view()
+        let host = view()
             .flex_1()
-            // Wait until the generic error has replaced the WebView.
+            // Wait until the old WebView is gone before lifting protection.
             .on_layout(move |_: &_| {
-                if matches!(self.screen.get(), Screen::Failed(_)) {
+                if matches!(self.screen.get(), Screen::Offline | Screen::Failed(_)) {
                     self.protect_screen(false);
                 }
-            })
-            .justify_center()
+            });
+        // Only the reader's recovery actions should be reachable while
+        // Saved Home is visible, including to screen readers.
+        if self.preview.showing() {
+            return host;
+        }
+        host.justify_center()
             .p_6()
             .gap_3()
             .child(
@@ -540,9 +623,23 @@ pub fn root() -> View {
         phone_tabs: signal(false),
         back_available: stored(false),
         menu_back: stored((0, None)),
+        preview: preview::Preview::new(),
+        waiting: signal(Some(0)),
+        pending_post: stored(None),
         notice: signal(None),
     };
     on_back_press(move || app.back());
+    // Refresh only the saved reader when a connection returns. A sign-in
+    // form, an ordinary web page and a dismissed reader stay as they are.
+    effect(move || {
+        if app.screen.get() == Screen::Offline
+            && app.preview.showing()
+            && lifecycle() == nsh_core::platform::Lifecycle::Active
+            && network().online()
+        {
+            app.open();
+        }
+    });
     app.open();
     view()
         .flex_1()
@@ -555,15 +652,21 @@ pub fn root() -> View {
                 px(safe_area().bottom.0.max(keyboard_height().0))
             }
         })
-        .child(dynamic(move || match app.screen.get() {
-            Screen::Preparing => view()
+        .child(
+            view()
                 .flex_1()
-                .items_center()
-                .justify_center()
-                .child(text("Opening x.com…").text_color(MUTED)),
-            Screen::Website(url) => app.website(url),
-            Screen::Failed(message) => app.failure(message),
-        }))
+                .child(dynamic(move || match app.screen.get() {
+                    Screen::Preparing => view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(text("Opening x.com…").text_color(MUTED)),
+                    Screen::Website(url) => app.website(url),
+                    Screen::Offline => app.failure("You’re offline. Reconnect and try again."),
+                    Screen::Failed(message) => app.failure(message),
+                }))
+                .child(app.preview.overlay(app)),
+        )
         .child(dynamic(move || {
             app.notice
                 .get()

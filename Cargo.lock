@@ -3156,13 +3156,16 @@ dependencies = [
 
 [[package]]
 name = "xen"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
+ "base64 0.22.1",
  "nsh-base",
  "nsh-core",
  "nsh-engine",
  "nsh-platform-android",
  "nsh-testing",
+ "serde",
+ "serde_json",
  "url",
 ]
 

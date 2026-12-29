@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; img-src data:; script-src 'self' 'unsafe-inline'">
+<title>Xen saved posts checks</title>
+<style>
+  :root {color-scheme:light dark;font:15px/1.35 system-ui}
+  body {margin:0}
+  main {padding:12px}
+  #result {margin:0;padding:12px;color:white;background:#145b91}
+  #result.pass {background:#006841}
+  #result.fail {background:#af2020}
+  .x-avatar {display:block;width:32px;height:32px;background:#468}
+  img {display:block;width:110px;height:60px}
+</style>
+<p id="result">Checking saved Home…</p>
+<div role="tablist">
+  <button role="tab" aria-selected="true">For you</button>
+  <button role="tab">Following</button>
+</div>
+<main></main>
+<script src="../src/site/filter.js"></script>
+<script src="../src/site/accounts.js"></script>
+<script src="../src/site/preview.js"></script>
+<script>
+(async () => {
+  const main = document.querySelector("main");
+  const result = document.querySelector("#result");
+  const original = location.href;
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  let checks = 0;
+  function expect(value, message) {
+    if (!value) throw Error(message);
+    checks++;
+  }
+
+  const avatar = '<div class="x-avatar">A</div>';
+  const photo = '<div data-testid="tweetPhoto"><img alt="Test scene" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'110\' height=\'60\'%3E%3Crect width=\'110\' height=\'60\' fill=\'green\'/%3E%3C/svg%3E"></div>';
+  const tweet = (id, body = "An ordinary post", marker = "") =>
+    '<article data-testid="tweet">' + marker +
+    '<div data-testid="User-Name"><a href="/Alice">Alice</a> ' +
+    '<a role="link" href="/Alice/status/' + id + '?tracking=private#section"><time datetime="2020-01-02T00:00:00Z">Wed</time></a></div>' +
+    '<div data-testid="tweetText" lang="en">' + body + '</div></article>';
+  const wrapped = '<div data-href="/art_club/status/2"><article>' + avatar +
+    '<div data-slot="post-text">An afternoon walk</div>' + photo + '</article></div>';
+  const home = () => history.replaceState({}, "", "/home");
+
+  try {
+    if (!/^https?:$/.test(location.protocol)) throw Error("Serve the test on localhost.");
+    home();
+    filterTimeline();
+    watchAccountChanges();
+    main.innerHTML = tweet(1, 'Hello<br><b>café</b> ✨') + wrapped;
+    await paint();
+    const first = sampleHome();
+    expect(first?.rows.length === 2, "Missing visible posts");
+    const [one, two] = first.rows;
+    expect(one.post.name === "Alice" && one.post.handle === "Alice" && one.post.id === "1", "Wrong author or post link");
+    expect(one.post.text === "Hello\ncafé ✨" && one.post.published === 1577923200, "Lost text or timestamp");
+    expect(!/private|tracking|section|<b>|data:image/.test(JSON.stringify(first)), "Stored tracking, markup or image sources");
+    expect(two.post.id === "2" && two.post.handle === "art_club" && two.post.text === "An afternoon walk", "Missing linked article");
+    expect(two.post.media === "photo" && two.photo && two.avatar, "Missing visible picture bounds");
+    const cover = document.createElement("div");
+    const box = main.querySelector("img").getBoundingClientRect();
+    cover.style.cssText = "position:fixed;z-index:10;background:red;left:" + box.left + "px;top:" + box.top + "px;width:110px;height:60px";
+    main.append(cover);
+    expect(!sampleHome().rows[1].photo, "Covered photo was saved");
+    cover.remove();
+
+    document.querySelectorAll('[role="tab"]').forEach((item, i) => item.setAttribute("aria-selected", i === 1));
+    expect(first.tab !== sampleHome().tab, "Different timeline tabs were combined");
+    main.innerHTML = tweet(3, "Video").replace("</article>", '<div data-testid="videoPlayer">Play</div></article>');
+    expect(sampleHome().rows[0].post.media === "video" && !sampleHome().rows[0].photo, "Video should be a link only");
+
+    main.innerHTML = tweet(4) +
+      tweet(5, "Paid", '<span data-testid="adBadge">Ad</span>') + tweet(6, "#ad") +
+      '<div hidden>' + tweet(7) + '</div>' +
+      '<div style="position:fixed;top:110vh">' + tweet(8) + '</div>' +
+      '<aside>' + tweet(9) + '</aside>' +
+      '<article data-testid="tweet"><div role="link">' + tweet(10) + '</div></article>' +
+      tweet(11).replace('/Alice/status/', 'https://example.invalid/Alice/status/') +
+      tweet(12).replace('/Alice/status/', '/account/settings/') +
+      '<div aria-busy="true">' + tweet(13) + '</div>';
+    await paint();
+    expect(sampleHome()?.rows.map(row => row.post.id).join() === "4", "Ad, unrelated, hidden or unlinked post saved");
+    main.innerHTML = tweet(14, "A thought").replace("</article>",
+      '<div data-slot="embedded-tweet-frame">' + tweet(15, "Quoted text") + '</div></article>');
+    const nested = sampleHome();
+    expect(nested?.rows.length === 1 && nested.rows[0].post.text === "A thought", "Quoted post saved under wrong author");
+
+    for (const path of ["/home?source=private", "/home#menu", "/i/flow/login", "/account/access", "/i/chat",
+      "/messages", "/notifications", "/settings", "/explore", "/Alice/status/14", "/compose/post"]) {
+      history.replaceState({}, "", path);
+      expect(!sampleHome(), "Captured " + path);
+    }
+    home();
+    for (const prompt of [
+      '<input placeholder="Verify">', '<form>Account</form>', '<div role="dialog">Check</div>',
+      '<div role="alert">Error</div>', '<div data-testid="DMDrawer">Messages</div>',
+      '<div data-testid="accountSwitcher">Accounts</div>', '<div data-testid="Drawer-Header">Menu</div>',
+      '<div data-slot="xds-menu-content">Actions</div>', '<div contenteditable="true">Draft</div>'
+    ]) {
+      main.innerHTML = prompt + tweet(16);
+      expect(!sampleHome(), "Captured a page with " + prompt);
+    }
+    main.innerHTML = '<input hidden>' + tweet(17);
+    expect(sampleHome()?.rows.length === 1, "Hidden form blocked valid posts");
+    for (const action of ["/account/switch", "/i/jf/onboarding/web", "/logout"]) {
+      main.innerHTML = tweet(18) + '<a href="' + action + '">Account action</a>';
+      const link = main.lastElementChild;
+      link.onclick = event => event.preventDefault();
+      link.click();
+      expect(!sampleHome(), "Saved previous account after " + action);
+      main.innerHTML = tweet(19);
+      expect(sampleHome()?.rows[0].post.id === "19", "Blocked a new feed after " + action);
+    }
+    main.replaceChildren();
+    expect(!sampleHome(), "Saved an empty timeline");
+    result.textContent = "PASS · " + checks + " checks";
+    result.className = "pass";
+  } catch (error) {
+    result.textContent = "FAIL · " + error.message;
+    result.className = "fail";
+    throw error;
+  } finally {
+    main.replaceChildren();
+    history.replaceState({}, "", original);
+  }
+})();
+</script>
+</html>

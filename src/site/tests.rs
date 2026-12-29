@@ -1,7 +1,11 @@
 //! Synthetic top-level WebView locations. The browser tests run the actual
 //! page filter, including document reuse and changes made after page load.
-use super::login::{self, Page, PageStatus};
-use nsh_core::platform::{Idiom, Os};
+use super::{
+    cache::Post,
+    login::{self, Page, PageStatus},
+    preview::{CachedRow, SavedHome},
+};
+use nsh_core::platform::{Idiom, NetworkKind, Os};
 use nsh_engine::{Clock, EngineConfig, Environment, Points, Root, Size};
 use nsh_testing::{Headless, MemoryStorage, StubNetwork};
 use std::{
@@ -14,14 +18,38 @@ use std::{
 struct WebView {
     url: &'static str,
     protected: bool,
-    preview: bool,
+    preview: Option<Preview>,
     backgrounded: bool,
 }
 
-pub(super) fn saved_preview() -> Option<nsh_core::element::ImageSrc> {
-    CURRENT
-        .with_borrow(|view| view.lock().unwrap().preview)
-        .then(|| nsh_core::element::ImageSrc::rgba(1, 1, [0, 0, 0, 255]))
+#[derive(Clone, Copy)]
+enum Preview {
+    Image,
+    Posts,
+}
+
+pub(super) fn saved_preview() -> Option<SavedHome> {
+    let preview = CURRENT.with_borrow(|view| view.lock().unwrap().preview)?;
+    Some(match preview {
+        Preview::Image => SavedHome::Image(nsh_core::element::ImageSrc::rgba(1, 1, [0, 0, 0, 255])),
+        Preview::Posts => SavedHome::Posts(
+            (1..=20)
+                .map(|id| CachedRow {
+                    post: Post {
+                        id: id.to_string(),
+                        name: "Lee".into(),
+                        handle: "lee".into(),
+                        text: format!("Saved post {id}"),
+                        media: None,
+                        published: None,
+                    },
+                    saved: 1_800_000_000,
+                    avatar: None,
+                    photo: None,
+                })
+                .collect(),
+        ),
+    })
 }
 
 thread_local! {
@@ -57,28 +85,41 @@ fn navigate(app: &mut Headless, url: &'static str) -> Result<(), String> {
 }
 
 fn controls_appear(app: &mut Headless) -> Result<(), String> {
+    message(app, "xen:ready")
+}
+
+fn message(app: &mut Headless, data: &str) -> Result<(), String> {
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(
         id,
         nsh_core::EventKind::Message,
-        nsh_core::EventPayload::Map(vec![(
-            "data",
-            nsh_core::PayloadValue::Str("xen:ready".into()),
-        )]),
+        nsh_core::EventPayload::Map(vec![("data", nsh_core::PayloadValue::Str(data.into()))]),
     );
     app.wait(Duration::from_millis(100))
 }
 
 fn start(storage: Arc<MemoryStorage>) -> Result<(Headless, Arc<StubNetwork>), String> {
-    launch(storage, false)
+    launch(storage, None)
 }
 
 fn launch(
     storage: Arc<MemoryStorage>,
-    preview: bool,
+    preview: Option<Preview>,
+) -> Result<(Headless, Arc<StubNetwork>), String> {
+    boot(storage, preview, NetworkKind::Wifi)
+}
+
+fn boot(
+    storage: Arc<MemoryStorage>,
+    preview: Option<Preview>,
+    connection: NetworkKind,
 ) -> Result<(Headless, Arc<StubNetwork>), String> {
     let view = Arc::new(Mutex::new(WebView {
-        url: if preview { login::HOME } else { login::LOGIN },
+        url: if preview.is_some() {
+            login::HOME
+        } else {
+            login::LOGIN
+        },
         protected: false,
         preview,
         backgrounded: false,
@@ -94,19 +135,22 @@ fn launch(
         idiom: Idiom::Phone,
         ..Default::default()
     };
+    config.environment.network.kind = connection;
     config.viewport = Size::new(Points(410.), Points(890.));
     config.storage = Some(storage);
     config.network = Some(network.clone());
     config.clock = clock;
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:x.com")?;
+    if connection != NetworkKind::None {
+        app.wait_for("id:x.com")?;
+    }
     Ok((app, network))
 }
 
 #[test]
 fn back_follows_the_visible_page_even_during_fast_in_page_navigation() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-    let (mut app, _) = launch(storage, true)?;
+    let (mut app, _) = launch(storage, Some(Preview::Image))?;
     let original = app.screen().id("id:x.com")?;
     controls_appear(&mut app)?;
     let post = "https://x.com/lee/status/42";
@@ -128,7 +172,7 @@ fn back_follows_the_visible_page_even_during_fast_in_page_navigation() -> Result
 fn saved_home_yields_to_the_live_page_or_to_a_manual_dismissal() -> Result<(), String> {
     for manual in [false, true] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-        let (mut app, network) = launch(storage, true)?;
+        let (mut app, network) = launch(storage, Some(Preview::Image))?;
         let id = app.screen().id("id:x.com")?;
         app.wait_for("Saved Home · Updating…")?;
         navigate(&mut app, login::HOME)?;
@@ -147,7 +191,7 @@ fn saved_home_yields_to_the_live_page_or_to_a_manual_dismissal() -> Result<(), S
 
 #[test]
 fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(), String> {
-    let (app, _) = launch(MemoryStorage::new([]), true)?;
+    let (app, _) = launch(MemoryStorage::new([]), Some(Preview::Image))?;
     assert!(!app.screen().shows("Show live"));
     for url in [
         login::LOGIN,
@@ -158,7 +202,7 @@ fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(
         "https://x.com/settings",
     ] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-        let (mut app, _) = launch(storage, true)?;
+        let (mut app, _) = launch(storage, Some(Preview::Image))?;
         app.wait_for("Show live")?;
         navigate(&mut app, url)?;
         assert!(!app.screen().shows("Show live"));
@@ -171,13 +215,130 @@ fn a_saved_image_never_covers_sign_in_verification_or_another_page() -> Result<(
 #[test]
 fn a_stalled_page_keeps_the_preview_and_offers_reload_and_show_live() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-    let (mut app, _) = launch(storage, true)?;
+    let (mut app, _) = launch(storage, Some(Preview::Image))?;
     app.wait_for("Show live")?;
     app.wait(Duration::from_secs(9))?;
     app.wait_for("Reload")?;
     assert!(app.screen().shows("Show live"));
     app.press("Reload")?;
     assert!(!app.screen().shows("Show live"));
+    Ok(())
+}
+
+#[test]
+fn restored_posts_yield_to_live_home_unless_the_reader_has_scrolled() -> Result<(), String> {
+    for scroll in [false, true] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, network) = launch(storage, Some(Preview::Posts))?;
+        app.wait_for("Saved post 1")?;
+        let live = app.screen().id("id:x.com")?;
+        if scroll {
+            app.scroll("id:saved-feed", Points(476.))?;
+        }
+        message(&mut app, "xen:timeline-ready")?;
+        if scroll {
+            app.wait_for("Show live")?;
+            app.press("Show live")?;
+        }
+        assert!(!app.screen().shows("Saved Home"));
+        assert_eq!(app.screen().id("id:x.com")?, live);
+        assert!(network.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_prompt_or_account_change_always_ends_saved_reading() -> Result<(), String> {
+    for event in ["xen:ready", "xen:account-change"] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = launch(storage, Some(Preview::Posts))?;
+        app.wait_for("Saved Home")?;
+        app.scroll("id:saved-feed", Points(600.))?;
+        message(&mut app, "xen:timeline-ready")?;
+        app.wait_for("Show live")?;
+        message(&mut app, event)?;
+        assert!(!app.screen().shows("Saved Home"));
+    }
+    let (app, _) = launch(MemoryStorage::new([]), Some(Preview::Posts))?;
+    assert!(!app.screen().shows("Saved Home"));
+    Ok(())
+}
+
+#[test]
+fn a_failed_home_refresh_preserves_saved_reading_and_retry() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, network) = launch(storage, Some(Preview::Posts))?;
+    app.wait_for("Saved post 1")?;
+    app.wait(Duration::from_secs(9))?;
+    app.press("Reload")?;
+    app.wait_for("Saved post 1")?;
+    let id = app.screen().id("id:x.com")?;
+    app.engine().control().dispatch_event(
+        id,
+        nsh_core::EventKind::Error,
+        nsh_core::EventPayload::Error {
+            message: "Connection failed".into(),
+        },
+    );
+    app.wait_for("Close")?;
+    app.wait_for("Saved post 1")?;
+    app.press("Try again")?;
+    app.wait_for("id:x.com")?;
+    app.wait_for("Saved post 1")?;
+    message(&mut app, "xen:timeline-ready")?;
+    assert!(!app.screen().shows("Saved Home"));
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn cold_offline_start_opens_saved_home_or_clear_recovery_without_waiting() -> Result<(), String> {
+    for saved in [Some(Preview::Posts), None] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, network) = boot(storage, saved, NetworkKind::None)?;
+        if saved.is_some() {
+            app.wait_for("Saved post 1")?;
+            app.wait(Duration::from_secs(10))?;
+            assert!(!app.screen().shows("Reload"));
+            app.press("Close")?;
+        }
+        app.wait_for("You’re offline. Reconnect and try again.")?;
+        assert_eq!(app.screen().count("id:x.com")?, 0);
+        assert!(network.requests().is_empty());
+        app.set_environment("connect", |env| env.network.kind = NetworkKind::Wifi)?;
+        // The reader was already dismissed. Keep recovery under user control.
+        app.press("Try again")?;
+        app.wait_for("id:x.com")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn reconnecting_while_reading_refreshes_home_without_losing_the_list() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, network) = launch(storage, Some(Preview::Posts))?;
+    app.wait_for("Saved post 1")?;
+    let id = app.screen().id("id:x.com")?;
+    app.set_environment("disconnect", |env| env.network.kind = NetworkKind::None)?;
+    app.engine().control().dispatch_event(
+        id,
+        nsh_core::EventKind::Error,
+        nsh_core::EventPayload::Error {
+            message: "Connection failed".into(),
+        },
+    );
+    app.wait_for("Close")?;
+    app.press("Saved post 1")?;
+    app.wait_for("Reconnect to open this post on X.")?;
+    assert!(!app.screen().shows("id:x.com"));
+    app.scroll("id:saved-feed", Points(430.))?;
+    app.set_environment("reconnect", |env| env.network.kind = NetworkKind::Wifi)?;
+    app.wait_for("id:x.com")?;
+    message(&mut app, "xen:timeline-ready")?;
+    app.wait_for("Show live")?;
+    app.back()?;
+    assert!(!app.screen().shows("Saved Home"));
+    assert!(network.requests().is_empty());
     Ok(())
 }
 
@@ -225,7 +386,7 @@ fn public_sign_in_redirects_stay_protected_until_home() -> Result<(), String> {
 #[test]
 fn a_saved_session_can_redirect_through_login_before_the_document_finishes() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
-    let (mut app, _) = launch(storage, true)?;
+    let (mut app, _) = launch(storage, Some(Preview::Image))?;
     app.wait_for("Show live")?;
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(

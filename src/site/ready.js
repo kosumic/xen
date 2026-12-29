@@ -23,8 +23,8 @@ function watchStartup(onReady) {
 
     if (/^\/home\/?$/.test(location.pathname)) {
       // X mounts the header, tabs and compose button before the timeline.
-      if (any('article:not([aria-busy="true"]),[role="article"]:not([aria-busy="true"]),' +
-          '[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
+      if (any('[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
+      if (any('article:not([aria-busy="true"]),[role="article"]:not([aria-busy="true"])')) return "posts";
       // Some retry and onboarding screens have a single action with no alert.
       for (const action of document.querySelectorAll(
         ':is(main,[role="main"],[data-testid="primaryColumn"]) :is(button,[role="button"])'
@@ -53,10 +53,11 @@ function watchStartup(onReady) {
   function check() {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    if (!ready()) return;
+    const result = ready();
+    if (!result) return;
     observer.disconnect();
     delete window[key];
-    onReady();
+    onReady(result === "posts");
   }
   window[key] = check;
   observer.observe(document, { subtree: true, childList: true });

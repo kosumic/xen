@@ -14,7 +14,7 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 
 | Area | Evidence in X | How Xen handles it |
 | --- | --- | --- |
-| Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Reopen the existing WebView session. During a cold launch, show one encrypted, read-only Home image while X loads. The APK does not establish that X saves screenshots. |
+| Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Restore recent Home posts from an encrypted local cache. Live content still comes from X’s website. Xen saves what was already displayed and does no separate prefetch. |
 | Main navigation | `main_activity_app_bar` contains a drawer, an app bar, `BottomBarsContainer` and `MainBadgeableTabLayout`. The Home layout references `main_tabs_height`, which resolves to 56 dp. | Fit recognized X phone tabs into a 56 dp bar. Android Back navigates inside X and leaves the app from Home. |
 | Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
 | Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
@@ -22,6 +22,23 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play media through WebView. Xen has no independent background player or native offline video library. |
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
+
+## Saved Home in Xen 0.6.9
+
+Xen uses a temporary Rust reader while the live WebView loads. The [page checks](../src/site/preview.js) select visible posts on Home after filtering. [The cache](../src/site/cache.rs) keeps the last visible group first and merges earlier groups by post ID. A partly scrolled post can retain its previously visible photo. Thumbnails come from the displayed pixels. A saved link opens only the post’s canonical x.com address.
+
+The Android 16 test used an ARM64 build with a generated feed on localhost. At 960 × 2142 and 1.3× text size, four test posts used 21,603 encrypted bytes. After three more swipes the file contained 11 posts and used 51,999 bytes. A separate run through 32 posts restored 30 and used 118,786 bytes. These sizes depend on the pictures and text.
+
+- With the emulator in airplane mode and the test server disconnected, a cold start restored the list. Tapping a photo kept the reader open and showed a reconnect notice.
+- Reconnecting refreshed Home behind the reader. After scrolling to the last row, the 960 × 1730 region below the header contained zero changed pixels when **Live ready** appeared.
+- Tapping a thumbnail opened the original post without the test link’s tracking query. Android Back returned to Home. Selecting Following and relaunching restored just the four posts from that tab.
+- On a 360 dp wide display with 1.6× and 2× text, the header placed its controls below the title and status. A simulated verification prompt dismissed the reader.
+- An in-page account switch deleted the first file before the second feed appeared. Restarting showed only the second feed. **Clear saved posts** also removed the file.
+- After a simulated interrupted write, Xen discarded the unreadable file. A later Home visit created a fresh cache. An idle feed left the cache’s modification time unchanged.
+- When a selected post stalled, **Reload** reopened that same post. A separate install check upgraded the signed ARM64 APK from 0.6.8 to 0.6.9 in place.
+- An older one-image preview still appeared during startup. A recognized feed replaced it with scrollable posts.
+
+These results cover controlled layouts. X can change its page structure or serve a different layout to an account. The [privacy notes](../README.md#session-privacy) explain retention and who can see the reader.
 
 ## Home in Xen 0.6.8
 
@@ -104,7 +121,7 @@ In the emulator, a separate controls layer and a pause 780 ms after scrolling ea
 
 ### Switching accounts
 
-Xen uses [X’s mobile web account menu](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts) in the existing WebView. Opening sign-in no longer requests a cookie reset. Only a confirmed **Clear local session** tells Xen to clear all accounts. The page can signal that a switch is starting without sending any account details to Rust. Xen discards the cached Home image and skips previously displayed post elements while the new feed loads.
+Xen uses [X’s mobile web account menu](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts) in the existing WebView. Opening sign-in no longer requests a cookie reset. Only a confirmed **Clear local session** tells Xen to clear all accounts. The page can signal that a switch is starting without sending any account details to Rust. Xen discards the Home cache and skips previously displayed post elements while the new feed loads.
 
 On the emulator, a local site simulated two sessions. In 0.6.4, closing the app partway through adding a second account could erase the first session on restart. In 0.6.5, the original session survived interruption and both survived a restart after the addition finished. Switching in place at the same scroll position cleared the first preview. Only the new feed appeared in Saved Home after a restart. Confirming local sign-out cleared both sessions and the image. This test used no live X accounts.
 
@@ -112,7 +129,7 @@ On the emulator, a local site simulated two sessions. In 0.6.4, closing the app 
 
 Android’s [page-finished callback](https://developer.android.com/reference/android/webkit/WebViewClient#onPageFinished(android.webkit.WebView,%20java.lang.String)) can arrive before an interactive screen is visible. On two public sign-in loads, the document finished in about 1–2 seconds and the choices appeared after about 9 seconds. These observations describe an emulator running the public sign-in page. They do not predict a signed-in phone’s load time.
 
-Xen keeps the live page mounted behind a labeled preview. The image uses [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and an app-private [cache directory excluded from Auto Backup](https://developer.android.com/identity/data/autobackup). Read the [usage and privacy notes](../README.md#session-privacy) for limitations. Xen retains its own app ID and signing key. The X installer, resources and executable code are separate from Xen’s build.
+When connected, Xen keeps the live page mounted behind the labeled reader. The Home cache uses [Android Keystore](https://developer.android.com/privacy-and-security/keystore) and an app-private [cache directory excluded from Auto Backup](https://developer.android.com/identity/data/autobackup). Read the [usage and privacy notes](../README.md#session-privacy) for limitations. Xen retains its own app ID and signing key. The X installer, resources and executable code are separate from Xen’s build.
 
 ### Xen 0.6.7 and X 12.19.1
 
@@ -132,7 +149,7 @@ On a separate fresh install of a timing build, the initial Android window took 1
 
 With a generated timeline, Back from Home in 0.6.6 could destroy the WebView and request the page again even when the process stayed alive. Xen 0.6.7 checks the current WebView location on Back. From Home it [moves Xen’s root task to the background](https://developer.android.com/reference/android/app/Activity#moveTaskToBack(boolean)). Five returns to the scrolled test page needed zero additional page requests and kept the same visible posts. Android can still reclaim the process. Removing the task from Recents can also require a cold launch.
 
-After a cold launch, tabs and a spinner alone used to dismiss Saved Home. The [startup checks](../tests/startup.html) verify that a visible post, empty state, retry action or prompt can take over. On the emulator, a local page displayed its tabs 1.8 seconds after loading and its posts at 9 seconds. Saved Home stayed visible through that gap. **Show live** gives immediate access to the underlying page. The read-only image cannot provide live scrolling, taps or new posts while X loads.
+After a cold launch, tabs and a spinner alone used to dismiss Saved Home. The [startup checks](../tests/startup.html) verify that a visible post, empty state, retry action or prompt can take over. On the emulator, a local page displayed its tabs 1.8 seconds after loading and its posts at 9 seconds. Saved Home stayed visible through that gap. **Show live** gives immediate access to the underlying page. The read-only image in 0.6.7 could not scroll or open posts.
 
 ## What was checked in Xen 0.6.2
 

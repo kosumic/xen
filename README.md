@@ -10,9 +10,19 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 - On the standard black Home theme, Xen uses the Android app’s grays for post text, secondary labels and bottom tabs when the site exposes matching theme colors. Light mode and custom colors keep their original appearance.
 - If a short swipe interrupts an inline video, Xen tries to resume the same clip while it’s still mostly visible. It can recover during a gentle drag or just after you lift your finger. Tapping Pause takes priority. Videos you paused before scrolling stay paused. The website can still stop playback, replace a video, or require a tap.
 - Updating in place keeps existing Xen website sessions. X may still ask you to sign in again. Android Back navigates within the site. It closes a visible Home menu when X gives that menu its own history entry on the same page. Otherwise, Back from Home sends Xen to the background so you can return to the same page and scroll position while Android keeps the app alive.
-- After Android closes Xen, **Saved Home** can show your last eligible Home screen while the site loads. It’s read-only. Choose **Show live** to use the page immediately. A progress line appears after two seconds and **Reload** becomes available after eight seconds. The preview stays up while only the tabs and spinner are visible. It disappears for live posts, recognized empty or error screens, prompts, or navigation away from Home.
+- After Android closes Xen, [Saved Home](#saved-home) lets you read recent posts while the site loads or when you’re offline.
 - Xen limits top-level browsing to x.com. Links and sign-in providers that need to open another domain may be unavailable.
-- If the site fails to load, reconnect and choose **Try again**. **Clear local session** asks for confirmation before signing out **all accounts in Xen** and removing the preview, cookies and site storage. It leaves other apps and browsers signed in.
+- If the site fails to load, reconnect and choose **Try again**. On the error screen, **Clear local session** asks for confirmation before signing out **all accounts in Xen** and removing the saved posts, cookies and site storage. It leaves other apps and browsers signed in.
+
+## Saved Home
+
+Read Home normally to fill the cache. When you pause scrolling, Xen saves eligible posts that X has already displayed, including text and small thumbnails of fully visible avatars and photos. The last screen of posts comes first. As you read, Xen keeps up to 30 recent posts from the last recognized Home tab. Some posts may only have text or a media label. Xen makes no separate requests for posts, photos or videos.
+
+On a cold start, scroll **Saved Home** while the live feed loads. Tap a saved post or thumbnail to open the original on x.com when connected. Replies, likes, new posts and video playback require the live site. **Show live** takes you there immediately. A progress line appears after two seconds and **Reload** becomes available after eight seconds.
+
+If Android reports that you’re offline, Xen can open the reader without starting the website. Leave it open to refresh when you reconnect. If a page load fails, **Try again** retries it and **Close** reveals the error screen. Live Home takes over automatically unless you’ve started scrolling saved posts. In that case, look for **Live ready** and tap **Show live** when you’re done. Account prompts and navigation away from Home take priority.
+
+On upgrade, or when Xen sees posts but can’t identify their links, you may see an older-style, read-only picture of Home. The first visit without a cache still needs a connection. To remove the reader’s copy without signing out, scroll to the bottom and tap **Clear saved posts**, or clear Xen’s cache in Android settings. Reading Home again can refill it.
 
 ## Local ad filtering
 
@@ -22,11 +32,13 @@ Xen also hides recognized X Premium offers in the header and sidebar. It keeps c
 
 ## Session privacy
 
-Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an optional encrypted preview. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
+Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an encrypted Home cache. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
 
-The preview can contain visible posts and account details. Xen samples the WebView only at the exact Home URL after scrolling stops. It checks for a visible post and skips recognized forms, keyboards, dialogs and menus. Xen encrypts the image with AES-GCM using an Android Keystore key. Only the encrypted file goes into Xen’s private cache. Xen keeps one preview, rejects images older than 24 hours on load and discards it when it detects an account change, sign-out or local session reset. Android can reclaim the cache at any time.
+Xen samples only the foreground WebView at the exact Home URL after scrolling stops. It skips recognized forms, keyboards, dialogs and menus. The saved posts can include private timeline content, author names, handles, post IDs, timestamps and pictures. Xen rebuilds each post link from a validated handle and ID, dropping query parameters. The reader stores plain text and still images. It runs no saved page scripts.
 
-The preview can appear before X rechecks a previous session. Anyone who can open Xen on your unlocked device may see it. A website layout change or a prompt that appears without a route change can evade the checks. Clearing Xen’s cache in Android settings removes the saved image. A later Home visit can create another one.
+Xen encrypts this cache with AES-GCM using an Android Keystore key. It stores one file of up to 3 MiB in its private cache directory. Xen excludes entries last seen 24 hours ago or longer and clears the cache on a detected account change, sign-out or local session reset. Android can reclaim the file at any time.
+
+Saved Home can appear before X rechecks a previous session. Anyone who can open Xen on your unlocked device may see it. A saved post can remain visible after it changes or disappears on X. A website layout change or a prompt that appears without a route change can evade the checks.
 
 You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup, through sign-in redirects until Home opens, and on recognized account selection, verification and settings pages.
 
@@ -62,6 +74,8 @@ nix develop -c ./scripts/package-android.sh --out dist
 Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
 
 Serve [tests/startup.html](tests/startup.html) and [src/site/ready.js](src/site/ready.js) at their respective paths on localhost to check the switch from Saved Home to the live page. The fixture simulates loading, visible and hidden posts, account prompts, errors and sign-in controls.
+
+Serve [tests/cache.html](tests/cache.html) with [preview.js](src/site/preview.js), [accounts.js](src/site/accounts.js) and [filter.js](src/site/filter.js) at their relative paths on localhost. It checks saved text and thumbnails, promotion filtering, account changes, tab selection and pages that must stay out of the cache.
 
 Open [tests/filter.html](tests/filter.html) locally in a browser for synthetic ad and ordinary-post examples. For the additional in-page navigation checks, serve just that file and [src/site/filter.js](src/site/filter.js) over localhost at their respective paths. A passing page shows a green result with the number of checks. The fixtures make no requests to X.
 

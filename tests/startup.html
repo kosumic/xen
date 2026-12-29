@@ -48,11 +48,16 @@
       ["retry", '<button>Try again</button>'],
       ["alert", '<div role="alert">Couldn’t load</div>'],
       ["verification", '<input placeholder="Verification">'],
+      ["verification over posts", '<article>Existing post</article><div role="dialog">Verify</div>'],
       ["account prompt", '<aside role="dialog">Account check</aside>'],
       ["menu", '<aside role="menu">Choose an account</aside>']
     ]) {
       let revealed = 0;
-      const ready = () => revealed++;
+      let canKeepReading;
+      const ready = posts => {
+        canKeepReading = posts;
+        revealed++;
+      };
       main.innerHTML = "<div>Logo</div>";
       watchStartup(ready);
       main.innerHTML = loading;
@@ -62,6 +67,7 @@
       main.insertAdjacentHTML("afterbegin", content);
       await paint();
       expect(revealed === 1, "Missed " + name);
+      expect(canKeepReading === (name === "post"), "Wrong saved reading behavior for " + name);
       main.insertAdjacentHTML("afterbegin", "<article>More posts</article>");
       await paint();
       expect(revealed === 1, "Repeated handoff after " + name);

@@ -3,7 +3,7 @@
 use super::{
     cache::Post,
     login::{self, Page, PageStatus},
-    preview::{CachedRow, SavedHome},
+    preview::{CachedRow, SavedFeed, SavedHome},
 };
 use nsh_core::platform::{Idiom, NetworkKind, Os};
 use nsh_engine::{Clock, EngineConfig, Environment, Points, Root, Size};
@@ -32,8 +32,14 @@ pub(super) fn saved_preview() -> Option<SavedHome> {
     let preview = CURRENT.with_borrow(|view| view.lock().unwrap().preview)?;
     Some(match preview {
         Preview::Image => SavedHome::Image(nsh_core::element::ImageSrc::rgba(1, 1, [0, 0, 0, 255])),
-        Preview::Posts => SavedHome::Posts(
-            (1..=20)
+        Preview::Posts => SavedHome::Posts(SavedFeed {
+            account: None,
+            tab: 2,
+            labels: vec!["For you".into(), "Following".into(), "Reading".into()],
+            sizes: Vec::new(),
+            typography: None,
+            footer: None,
+            posts: (1..=20)
                 .map(|id| CachedRow {
                     post: Post {
                         id: id.to_string(),
@@ -46,9 +52,10 @@ pub(super) fn saved_preview() -> Option<SavedHome> {
                     saved: 1_800_000_000,
                     avatar: None,
                     photo: None,
+                    card: None,
                 })
                 .collect(),
-        ),
+        }),
     })
 }
 
@@ -216,6 +223,106 @@ fn a_stalled_page_keeps_the_preview_and_offers_reload() -> Result<(), String> {
     assert_eq!(app.screen().count("id:home-preview")?, 1);
     app.press("Reload")?;
     assert_eq!(app.screen().count("id:home-preview")?, 0);
+    Ok(())
+}
+
+#[test]
+fn saved_posts_start_in_home_and_live_controls_do_not_replace_the_list() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, Some(Preview::Posts))?;
+    app.set_environment("Pixel", |env| {
+        env.safe_area.top = Points(68.);
+        env.safe_area.bottom = Points(24.);
+        env.font_scale = 1.3;
+    })?;
+    app.wait_for("Saved post 1")?;
+    for control in [
+        "For you",
+        "Following",
+        "Reading",
+        "Compose a post",
+        "Home",
+        "Search",
+    ] {
+        app.wait_for(control)?;
+    }
+    let list = app.screen().id("id:saved-feed")?;
+    let web = app.screen().id("id:x.com")?;
+    let bounds = app.screen().layout("id:saved-feed")?.unwrap().bounds;
+    assert_eq!(bounds.origin.y, Points(184.));
+    assert_eq!(bounds.origin.y + bounds.size.height, Points(810.));
+    navigate(&mut app, login::HOME)?;
+    message(&mut app, "xen:home-tabs:116")?;
+    assert_eq!(app.screen().id("id:saved-feed")?, list);
+    assert_eq!(
+        app.screen().layout("id:saved-feed")?.unwrap().bounds,
+        bounds
+    );
+    message(&mut app, "xen:home-tabs:178")?; // a live event arrived
+    assert_eq!(
+        app.screen()
+            .layout("id:saved-feed")?
+            .unwrap()
+            .bounds
+            .origin
+            .y,
+        Points(246.)
+    );
+    app.wait_for("Saved post 1")?;
+    message(&mut app, "xen:ready")?;
+    assert_eq!(app.screen().id("id:x.com")?, web);
+    assert!(!app.screen().shows("Saved post 1"));
+    Ok(())
+}
+
+#[test]
+fn a_failed_timeline_keeps_the_web_retry_above_the_same_saved_posts() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, Some(Preview::Posts))?;
+    navigate(&mut app, login::HOME)?;
+    message(&mut app, "xen:home-tabs:116")?;
+    let list = app.screen().id("id:saved-feed")?;
+    let web = app.screen().id("id:x.com")?;
+    message(&mut app, "xen:home-retry:348")?;
+    app.wait(Duration::from_secs(10))?;
+    assert_eq!(
+        app.screen()
+            .layout("id:saved-feed")?
+            .unwrap()
+            .bounds
+            .origin
+            .y,
+        Points(348.)
+    );
+    assert_eq!(app.screen().id("id:saved-feed")?, list);
+    assert!(!app.screen().shows("Reload"));
+    message(&mut app, "xen:home-retry:0")?;
+    assert_eq!(
+        app.screen()
+            .layout("id:saved-feed")?
+            .unwrap()
+            .bounds
+            .origin
+            .y,
+        Points(116.)
+    );
+    message(&mut app, "xen:ready")?;
+    assert_eq!(app.screen().id("id:x.com")?, web);
+    assert!(!app.screen().shows("Saved post 1"));
+    Ok(())
+}
+
+#[test]
+fn home_actions_work_while_waiting_for_the_first_live_post() -> Result<(), String> {
+    for control in ["Search", "Notifications", "Compose a post", "Saved post 1"] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = launch(storage, Some(Preview::Posts))?;
+        app.wait_for("Saved post 1")?;
+        let web = app.screen().id("id:x.com")?;
+        app.press(control)?;
+        assert!(!app.screen().shows("Saved post 1"), "{control}");
+        assert_eq!(app.screen().id("id:x.com")?, web);
+    }
     Ok(())
 }
 

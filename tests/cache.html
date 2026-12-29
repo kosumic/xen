@@ -15,10 +15,12 @@
   img {display:block;width:110px;height:60px}
 </style>
 <p id="result">Checking saved Home…</p>
+<header data-xen-header>
 <div role="tablist">
   <button role="tab" aria-selected="true">For you</button>
   <button role="tab">Following</button>
 </div>
+</header>
 <main></main>
 <script src="../src/site/filter.js"></script>
 <script src="../src/site/accounts.js"></script>
@@ -55,23 +57,94 @@
     await paint();
     const first = sampleHome();
     expect(first?.rows.length === 2, "Missing visible posts");
+    expect(first.tab === 1 && first.labels.join("|") === "For you|Following",
+      "Home lost the selected timeline or its visible labels");
     const [one, two] = first.rows;
     expect(one.post.name === "Alice" && one.post.handle === "Alice" && one.post.id === "1", "Wrong author or post link");
     expect(one.post.text === "Hello\ncafé ✨" && one.post.published === 1577923200, "Lost text or timestamp");
     expect(!/private|tracking|section|<b>|data:image/.test(JSON.stringify(first)), "Stored tracking, markup or image sources");
     expect(two.post.id === "2" && two.post.handle === "art_club" && two.post.text === "An afternoon walk", "Missing linked article");
     expect(two.post.media === "photo" && two.photo && two.avatar, "Missing visible picture bounds");
+    const account = document.createElement("button");
+    account.style.cssText = "width:35px;height:35px;padding:0;border:0;background:green";
+    account.innerHTML = photo.replace('src="', 'style="opacity:0;width:35px;height:35px" src="')
+      .replace('svg%3E"', 'svg%3E#/profile_images/sample"');
+    document.querySelector("header").prepend(account);
+    await account.querySelector("img").decode();
+    const saved = sampleHome(true);
+    expect(saved.account && saved.stills.some(s => s.row === null && s.w === 80 && s.h === 80),
+      "Missing account picture when the visible button paints the image");
+    expect(!JSON.stringify(saved).includes("/profile_images/"), "Saved a link to the account image");
+    account.remove();
+    document.documentElement.setAttribute("data-xen-home", "");
+    main.style.padding = "0";
+    const decoration = document.createElement("span");
+    decoration.dataset.testid = "placementTracking";
+    main.querySelector("article").append(decoration);
+    await paint();
+    expect(sampleHome().rows.every(row => row.card), "The appearance of a complete visible post was lost");
     const cover = document.createElement("div");
     const box = main.querySelector("img").getBoundingClientRect();
     cover.style.cssText = "position:fixed;z-index:10;background:red;left:" + box.left + "px;top:" + box.top + "px;width:110px;height:60px";
     main.append(cover);
-    expect(!sampleHome().rows[1].photo, "Covered photo was saved");
+    cover.setAttribute("data-xen-plus", "");
+    expect(!sampleHome().rows[1].photo && !sampleHome().rows[1].card, "Covered photo was saved");
     cover.remove();
+    main.style.padding = "";
+    document.documentElement.removeAttribute("data-xen-home");
 
     document.querySelectorAll('[role="tab"]').forEach((item, i) => item.setAttribute("aria-selected", i === 1));
-    expect(first.tab !== sampleHome().tab, "Different timeline tabs were combined");
+    expect(sampleHome().tab === 2, "Different timeline tabs were combined");
+    const otherTabs = document.createElement("div");
+    otherTabs.innerHTML = '<div role="tablist"><button role="tab">Outside Home</button></div>';
+    main.append(otherTabs);
+    expect(!sampleHome().labels.includes("Outside Home"), "A control outside Home appeared in its tabs");
+    otherTabs.remove();
     main.innerHTML = tweet(3, "Video").replace("</article>", '<div data-testid="videoPlayer">Play</div></article>');
-    expect(sampleHome().rows[0].post.media === "video" && !sampleHome().rows[0].photo, "Video should be a link only");
+    expect(sampleHome().rows[0].post.media === "video" && !sampleHome().rows[0].photo,
+      "An empty player was saved as a video picture");
+    const player = main.querySelector('[data-testid="videoPlayer"]');
+    player.innerHTML = photo;
+    const poster = player.querySelector("img");
+    await poster.decode();
+    const frame = sampleHome().rows[0];
+    expect(frame.post.media === "video" && frame.photo && !JSON.stringify(frame).includes("data:image"),
+      "A visible video poster should supply thumbnail bounds without its source");
+    const tile = poster.getBoundingClientRect();
+    cover.style.left = tile.left + "px";
+    cover.style.top = tile.top + "px";
+    main.append(cover);
+    expect(!sampleHome().rows[0].photo, "A covered video frame would be saved");
+    cover.remove();
+    player.innerHTML = '<video width="110" height="60" muted playsinline></video>';
+    const video = player.querySelector("video");
+    expect(!sampleHome().rows[0].photo, "An unloaded video supplied an empty thumbnail");
+    const canvas = document.createElement("canvas");
+    const stream = canvas.captureStream(2);
+    try {
+      video.srcObject = stream;
+      canvas.getContext("2d").fillRect(0, 0, 80, 50);
+      await video.play();
+      await paint();
+      const probe = sampleHome();
+      expect(probe.rows[0].frame && !probe.stills.length,
+        "Checking an unchanged video should only measure its bounds");
+      const still = sampleHome(true).stills.find(s => s.row === 0);
+      expect(still && still.w * still.h <= 46080 && atob(still.data).length === still.w * still.h * 4,
+        "The visible frame did not produce a bounded video thumbnail");
+      main.style.padding = "0";
+      document.documentElement.setAttribute("data-xen-home", "");
+      video.style.cssText = "width:75vw;height:100vh;display:block;object-fit:cover";
+      const portrait = sampleHome(true);
+      expect(portrait.rows[0].card && portrait.rows[0].continuation?.[2] === innerHeight &&
+        portrait.stills.some(image => image.row === 0), "A tall video lost its heading or thumbnail");
+      video.style.height = "0";
+      expect(!sampleHome(true).stills.length, "A hidden video supplied pixels");
+      main.style.padding = "";
+      document.documentElement.removeAttribute("data-xen-home");
+    } finally {
+      stream.getTracks().forEach(track => track.stop());
+    }
 
     main.innerHTML = tweet(4) +
       tweet(5, "Paid", '<span data-testid="adBadge">Ad</span>') + tweet(6, "#ad") +

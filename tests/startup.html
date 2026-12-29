@@ -53,6 +53,8 @@
       ["verification", '<input placeholder="Verification">'],
       ["verification over posts", '<article>Existing post</article><div role="dialog">Verify</div>'],
       ["account prompt", '<aside role="dialog">Account check</aside>'],
+      ["account drawer", '<aside><div data-testid="Drawer-Header">Profile</div></aside>'],
+      ["timeline options", '<div data-slot="xds-menu-content">Timeline settings</div>'],
       ["menu", '<aside role="menu">Choose an account</aside>']
     ]) {
       let revealed = 0;
@@ -70,6 +72,32 @@
       await paint();
       expect(revealed === 1, "Repeated handoff after " + name);
     }
+
+    // The feed failed, but X still offers its own Retry. The header and
+    // button must remain usable above saved posts while we await a result.
+    let retryReady = 0;
+    const retrySizes = [];
+    main.innerHTML = '<section><p>Something went wrong. Try reloading.</p><button><span>Retry</span></button></section>';
+    const retry = main.querySelector("button");
+    watchStartup(() => ++retryReady, height => retrySizes.push(height));
+    await paint();
+    expect(!retryReady && retrySizes.at(-1) > retry.getBoundingClientRect().bottom,
+      "the live Retry button must stay exposed above cached posts");
+    let taps = 0;
+    retry.onclick = () => {
+      taps++;
+      main.innerHTML = '<div role="progressbar">Loading</div>';
+    };
+    retry.click();
+    await paint();
+    expect(taps === 1 && !retryReady && retrySizes.at(-1) === 0, "X must keep its own click handler");
+    main.innerHTML = "<article>A live post</article>";
+    await paint();
+    expect(retryReady === 1, "real posts should take over after Retry");
+
+    main.innerHTML = '<p>Something went wrong. Try reloading.</p><button>Retry</button><aside role="dialog">Check account</aside>';
+    watchStartup(() => ++retryReady, () => { throw Error("a retry covered a prompt"); });
+    expect(retryReady === 2, "account prompt must take precedence over retry");
 
     let ready = false;
     main.innerHTML = '<div data-testid="tweet" aria-busy="true">A post loading in place</div>';

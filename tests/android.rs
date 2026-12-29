@@ -55,7 +55,7 @@ fn bottom_navigation_clears_the_gesture_area_or_keyboard_once() -> Result<(), St
 }
 
 #[test]
-fn only_a_live_home_timeline_can_extend_under_both_system_bars() -> Result<(), String> {
+fn scrolling_pages_extend_under_system_bars_and_keep_dialogs_clear() -> Result<(), String> {
     let (mut app, _) = start()?;
     app.set_environment("gesture navigation", |env| {
         env.safe_area.top = Points(24.);
@@ -102,7 +102,21 @@ fn only_a_live_home_timeline_can_extend_under_both_system_bars() -> Result<(), S
     navigate(&mut app, "https://x.com/explore")?;
     report(&mut app, "xen:home-tabs")?; // late message from Home
     assert_eq!(height(&app)?, Points(866.));
+    for path in ["https://x.com/example", "https://x.com/example/status/123"] {
+        location(&mut app, path, true)?;
+        report(&mut app, "xen:tabs")?;
+        // Web tabs already contain the gesture inset while X is loading.
+        location(&mut app, path, true)?;
+        assert_eq!(height(&app)?, Points(866.));
+        report(&mut app, "xen:detail-tabs")?;
+        assert_eq!(height(&app)?, Points(890.));
+        navigate(&mut app, path)?;
+        assert_eq!(height(&app)?, Points(890.));
+        report(&mut app, "xen:tabs")?; // sheet over the post
+        assert_eq!(height(&app)?, Points(866.));
+    }
     navigate(&mut app, "https://x.com/settings")?;
+    report(&mut app, "xen:detail-tabs")?;
     assert_eq!(height(&app)?, Points(842.));
     Ok(())
 }
@@ -161,13 +175,17 @@ fn home(app: &mut Headless) -> Result<(), String> {
 }
 
 fn navigate(app: &mut Headless, url: &str) -> Result<(), String> {
+    location(app, url, false)
+}
+
+fn location(app: &mut Headless, url: &str, loading: bool) -> Result<(), String> {
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(
         id,
         nsh_core::EventKind::NavigationStateChange,
         nsh_core::EventPayload::Map(vec![
             ("url", nsh_core::PayloadValue::Str(url.into())),
-            ("loading", nsh_core::PayloadValue::Bool(false)),
+            ("loading", nsh_core::PayloadValue::Bool(loading)),
         ]),
     );
     app.wait(Duration::from_millis(100))

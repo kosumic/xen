@@ -504,6 +504,10 @@
       check(near(rect(fab).bottom, rect(nav).top - 16) && tapped(fab),
         "Compose in a separate aside should clear the tabs and receive taps");
       check(tapped(chat), "Compose should not cover Chat");
+      fab.querySelector("svg").style.cssText = "position:absolute;height:160px;width:90px;left:0;top:0";
+      const x = rect(fab).left + rect(fab).width / 2;
+      check(chat.contains(document.elementFromPoint(x, rect(nav).top + 8)),
+        "An oversized hidden compose icon intercepted a tap at the top of Chat");
       check(near(rect(drawer.querySelector('a[href="/compose/post"]')).width, 62), "a sidebar compose link moved");
       drawer.remove();
       scrollTo(0, 220);

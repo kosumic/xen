@@ -1,6 +1,6 @@
 //! Sample only the WebView's current pixels. Cropping, compression and
 //! decoding happen off the Android UI thread.
-use crate::site::cache::record::Crop;
+use crate::site::cache::record::{Crop, Still};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh::jni::{
     JNIEnv,
@@ -9,7 +9,7 @@ use nsh::jni::{
 };
 use nsh_core::element::ImageSrc;
 
-const MAX_PIXELS: i32 = 1_800_000;
+const MAX_PIXELS: i32 = 2_100_000;
 
 pub(super) struct Bitmap {
     bitmap: GlobalRef,
@@ -106,6 +106,45 @@ fn jpeg(env: &mut JNIEnv<'_>, bitmap: &JObject<'_>, quality: i32) -> Result<Opti
     }
     let bytes = env.call_method(output, "toByteArray", "()[B", &[])?.l()?;
     Ok(Some(env.convert_byte_array(JByteArray::from(bytes))?))
+}
+
+pub(super) fn encode_still(env: &mut JNIEnv<'_>, still: &Still) -> Result<Option<String>> {
+    let (w, h) = (i32::from(still.w), i32::from(still.h));
+    let Ok(bytes) = STANDARD.decode(&still.data) else {
+        return Ok(None);
+    };
+    if bytes.len() != (w * h * 4) as usize {
+        return Ok(None);
+    }
+    let colors: Vec<_> = bytes
+        .chunks_exact(4)
+        .map(|p| i32::from_be_bytes([255, p[0], p[1], p[2]]))
+        .collect();
+    let pixels = env.new_int_array(w * h)?;
+    env.set_int_array_region(&pixels, 0, &colors)?;
+    let config = env
+        .get_static_field(
+            "android/graphics/Bitmap$Config",
+            "ARGB_8888",
+            "Landroid/graphics/Bitmap$Config;",
+        )?
+        .l()?;
+    let bitmap = env
+        .call_static_method(
+            "android/graphics/Bitmap",
+            "createBitmap",
+            "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+            &[
+                JValue::Object(&pixels),
+                JValue::Int(w),
+                JValue::Int(h),
+                JValue::Object(&config),
+            ],
+        )?
+        .l()?;
+    let encoded = jpeg(env, &bitmap, 85)?;
+    env.call_method(bitmap, "recycle", "()V", &[])?;
+    Ok(encoded.map(|bytes| STANDARD.encode(bytes)))
 }
 
 impl Bitmap {

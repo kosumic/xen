@@ -13,6 +13,21 @@
   --xen-move: var(--xen-bar);
   --xen-time: 95ms;
 }
+[data-xen-retrying] {
+  position: relative !important;
+}
+[data-xen-retrying]::after {
+  content: "Retrying…";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: #1d9bf0;
+  color: white;
+  font: bold 16px/1 system-ui;
+  pointer-events: none;
+}
 @media (prefers-reduced-motion: reduce) {
   :root[data-xen-nav] { --xen-time: 0ms }
 }
@@ -41,14 +56,14 @@
 
 /* The header and its backdrop slide together. A transition here would
    lag behind the finger and keep moving after the feed stops. */
-:root[data-xen-home] :is([data-xen-header],[data-xen-stack]) {
+:root[data-xen-nav] :is([data-xen-header],[data-xen-stack]) {
   top: var(--xen-top, 0px) !important;
   bottom: auto !important;
 }
-:root[data-xen-home] [data-xen-stack] > [data-xen-header] {
+:root[data-xen-nav] [data-xen-stack] > [data-xen-header] {
   top: 0 !important;
 }
-:root[data-xen-home] :is([data-xen-header],[data-xen-events]) {
+:root[data-xen-nav] :is([data-xen-header],[data-xen-events]) {
   translate: none !important;
   transform: translateY(calc(0px - var(--xen-collapse, 0px))) !important;
   transition: none !important;
@@ -64,7 +79,7 @@
   transform: none !important;
   transition: none !important;
 }
-:root[data-xen-home] [data-xen-wrap] [data-xen-header] {
+:root[data-xen-nav] [data-xen-wrap] [data-xen-header] {
   position: fixed !important;
   inset-inline: 0 !important;
 }
@@ -80,6 +95,44 @@
   pointer-events: none;
   background: color-mix(in srgb, var(--xen-surface) 72%, transparent);
   backdrop-filter: blur(14px);
+}
+
+/* The banner fills the top edge. Keep the site's Back and action buttons
+   below the system icons, even as its own toolbar tries to slide away. */
+:root[data-xen-banner][data-xen-status] body { padding-top: 0 !important }
+:root[data-xen-banner][data-xen-status] [data-xen-profile-space] {
+  height: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+:root[data-xen-profile] [data-xen-header] {
+  min-height: 64px !important;
+  transform: none !important;
+}
+:root[data-xen-banner][data-xen-status] [data-xen-header]::before {
+  background: #15191e var(--xen-cover, none) center / cover;
+  filter: blur(15px) brightness(.58);
+  clip-path: inset(0);
+  opacity: var(--xen-tint);
+}
+:root[data-xen-banner][data-xen-status] [data-xen-title] {
+  opacity: var(--xen-title) !important;
+  color: white !important;
+}
+:root[data-xen-banner][data-xen-status] [data-xen-header] [data-testid="app-bar-back"] {
+  background: rgb(0 0 0 / 55%) !important;
+  color: white !important;
+  border-radius: 50% !important;
+}
+[data-xen-profile-tabs] {
+  position: sticky !important;
+  top: var(--xen-pin) !important;
+  translate: none !important;
+  transform: none !important;
+  transition: none !important;
+  z-index: 2 !important;
+  background: color-mix(in srgb, var(--xen-surface) 87%, transparent) !important;
+  backdrop-filter: blur(12px);
 }
 
 /* An animated or blurred ancestor would become the containing block for
@@ -194,6 +247,7 @@
 [data-xen-plus] {
   width: var(--xen-bar) !important;
   min-width: 0 !important;
+  overflow: hidden !important;
   border-radius: 50% !important;
   inset: auto !important;
   inset-inline-end: 16px !important;
@@ -202,7 +256,38 @@
   box-shadow: none !important;
 }
 [data-xen-plus]:active { filter: brightness(.88) }
-[data-xen-plus] svg { opacity: 0 !important }
+:root[data-xen-thread] [data-xen-plus],
+:root[data-xen-keyboard] [data-xen-reply] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+:root[data-xen-thread] body {
+  padding-bottom: calc(var(--xen-bar) + var(--xen-inset) + 16px) !important;
+}
+[data-xen-reply] {
+  position: fixed;
+  inset: auto 8px calc(var(--xen-edge) + var(--xen-inset) + var(--xen-bar) + 8px);
+  height: var(--xen-bar);
+  box-sizing: border-box;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 16px;
+  border: 1px solid var(--x-border-divider, #80808055);
+  border-radius: 40px;
+  background: color-mix(in srgb, var(--xen-surface) 93%, var(--xen-ink));
+  color: var(--x-fg-secondary, var(--xen-ink));
+  font: 18px/1.2 system-ui;
+  transform: translateY(var(--xen-move));
+  transition: transform var(--xen-time) ease-out;
+}
+[data-xen-reply]::after {
+  content: "↗";
+  font-size: 24px;
+  margin-inline-start: auto;
+}
+[data-xen-plus] svg { opacity: 0 !important; pointer-events: none !important }
 [data-xen-plus]::after {
   content: "";
   position: absolute;

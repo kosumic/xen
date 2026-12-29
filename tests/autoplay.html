@@ -34,7 +34,7 @@
   const section = document.querySelector("section");
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const speaker = () => document.querySelector('button[aria-label="Unmute video"],button[aria-label="Mute video"]');
-  const playHere = () => document.querySelector('button[aria-label="Play here in timeline"]');
+  const playHere = () => document.querySelector('button[aria-label="Play video in timeline"]');
   function tapPlayHere(video) {
     const box = video.getBoundingClientRect();
     const button = playHere(), rect = button.getBoundingClientRect();
@@ -174,6 +174,39 @@
     check(feed.scrollTop > 0 && aligned(), "speaker lagged behind a nested scroll");
     feed.scrollTop = 0;
     feed.style.cssText = "";
+    // The website can pause the clip as a swipe starts. Exercise the
+    // actual URL-backed player and overlays, including playback with sound.
+    scrollTo(0, 0);
+    await expect(() => playing(first) && !first.muted && aligned(), "first player did not settle");
+    function drag(type, y, video = first) {
+      const touch = new Touch({identifier:1, target:video, clientX:145, clientY:y});
+      video.dispatchEvent(new TouchEvent(type, {
+        bubbles:true, touches:type === "touchend" ? [] : [touch], changedTouches:[touch]
+      }));
+    }
+    let flashed = false;
+    const controls = new MutationObserver(() => { if (playHere()) flashed = true; });
+    controls.observe(document.body, {childList:true, subtree:true});
+    drag("touchstart", 320);
+    drag("touchmove", 291);
+    scrollBy(0, 24);
+    first.pause();
+    drag("touchend", 291);
+    await wait(360);
+    controls.disconnect();
+    check(playing(first) && !first.muted && !flashed && timeAligned(first),
+      "a short swipe interrupted the visible video, muted it or flashed a Play button");
+    // A recycled muted preview outside the viewport must not steal a
+    // swipe in progress, even if it starts after the visible player pauses.
+    second.muted = true;
+    drag("touchstart", 320);
+    drag("touchmove", 295);
+    scrollBy(0, 25);
+    first.pause();
+    second.play().catch(() => {});
+    drag("touchend", 295);
+    await expect(() => playing(first) && !first.muted && second.paused && timeAligned(first),
+      "a muted offscreen start stole the fully visible playing clip");
     scrollTo(0, innerHeight);
     await expect(() => playing(second) && first.paused, "viewport change failed to hand off playback");
     await expect(() => timeAligned(second) && document.querySelectorAll('[role="timer"]').length === 1,
@@ -396,8 +429,9 @@
     await expect(() => playHere() && playHere().getBoundingClientRect().width <= 116,
       "the action spilled out of a small video tile");
     section.style.width = "";
-    await expect(() => playHere() && playHere().getBoundingClientRect().width > 60,
-      "the label never came back on a full-width video");
+    await expect(() => playHere() && !playHere().textContent.trim() &&
+      playHere().getBoundingClientRect().width === playHere().getBoundingClientRect().height,
+      "paused video should have a compact icon without covering it in text");
     clip.controls = true;
     await expect(() => !playHere() && shown(play), "covered the browser's own Play button");
     clip.controls = false;
@@ -579,6 +613,51 @@
     await wait(600);
     check(early.paused && plays === firstAttempt + 1 && playHere(),
       "kept restarting a repost after a second pause");
+
+    // On the Pixel a fully visible player started after a swipe, then
+    // the website paused it twice about 100 ms into each attempt.
+    host.setActive(false, false);
+    early.src = urls[4];
+    const beforeSwipe = plays;
+    let stops = 0;
+    function interrupt() {
+      if (stops++ < 2) setTimeout(() => early.pause(), 95);
+    }
+    early.addEventListener("playing", interrupt);
+    flashed = false;
+    controls.observe(document.body, {childList:true, subtree:true});
+    host.setActive(true, true);
+    drag("touchstart", 420, early);
+    drag("touchmove", 388, early);
+    scrollBy(0, 30);
+    drag("touchend", 388, early);
+    await expect(() => plays >= beforeSwipe + 3 && playing(early) && early.currentTime > .4,
+      "the fully visible video stayed paused after two interruptions following a swipe");
+    early.removeEventListener("playing", interrupt);
+    controls.disconnect();
+    check(plays === beforeSwipe + 3 && !flashed && early.muted && speaker() && timeAligned(early),
+      "recovery changed the volume, restarted the clip or flashed the Play button");
+    early.pause();
+    await wait(650);
+    check(early.paused && plays === beforeSwipe + 3 && playHere(),
+      "a player refusing playback was retried indefinitely");
+    scrollTo(0, 0);
+
+    await startPreview(urls[0]);
+    const resumed = plays;
+    flashed = false;
+    controls.observe(document.body, {childList:true, subtree:true});
+    drag("touchstart", 420, early);
+    drag("touchmove", 391, early);
+    scrollBy(0, 28);
+    early.pause();
+    early.addEventListener("playing", () => setTimeout(() => early.pause(), 90), {once:true});
+    drag("touchend", 391, early);
+    await expect(() => plays === resumed + 2 && playing(early) && timeAligned(early),
+      "a second site pause just after a swipe left the same clip stopped");
+    controls.disconnect();
+    check(!flashed && early.muted, "a Play icon flashed during swipe recovery or sound changed");
+    scrollTo(0, 0);
 
     // A quoted video plays in a linked card. No tap on the player,
     // the enclosing post or the card should be necessary.

@@ -38,7 +38,8 @@ const SLOW_START_SECONDS: u8 = 8;
 const CHECK_READY: &str = concat!(
     "(() => { if (window.top !== window || location.origin !== 'https://x.com') return;\n",
     include_str!("ready.js"),
-    "\nwatchStartup(rows => window.nsh.postMessage(rows ? 'xen:ready:' + JSON.stringify(rows) : 'xen:ready')); })();"
+    "\nwatchStartup(rows => window.nsh.postMessage(rows ? 'xen:ready:' + JSON.stringify(rows) : 'xen:ready'),",
+    " height => window.nsh.postMessage('xen:home-retry:' + height)); })();"
 );
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,7 +54,8 @@ enum Screen {
 enum PhoneLayout {
     Page,
     BottomTabs,
-    HomeTimeline,
+    HomeTimeline(u16),
+    Detail,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +63,9 @@ struct Browser {
     owner: Owner,
     view: ElementRef,
     screen: Signal<Screen>,
+    // Layout can be ready before Android reports 100% document progress.
+    // Keep provisional locations separate from completed session changes.
+    location: Stored<Option<Page>>,
     page: Stored<Option<Page>>,
     protected: Stored<bool>,
     signing_in: Stored<bool>,
@@ -68,8 +73,9 @@ struct Browser {
     back_available: Stored<bool>,
     menu_back: Stored<(u64, Option<bool>)>,
     preview: preview::Preview,
+    retry_height: Signal<u16>,
     waiting: Signal<Option<u8>>,
-    pending_post: Stored<Option<String>>,
+    pending_url: Stored<Option<String>>,
     notice: Signal<Option<&'static str>>,
 }
 
@@ -77,8 +83,10 @@ impl Browser {
     fn open(self) {
         if !login::saved() {
             self.preview.dismiss();
-            self.pending_post.replace(None);
+            self.pending_url.replace(None);
         }
+        self.location.replace(None);
+        self.retry_height.set(0);
         self.page.replace(None);
         self.phone_layout.set(PhoneLayout::Page);
         self.protected.replace(true);
@@ -91,13 +99,13 @@ impl Browser {
                 let url = match login::open().await {
                     Ok(url) => url,
                     Err(message) => {
-                        self.pending_post.replace(None);
+                        self.pending_url.replace(None);
                         self.preview.dismiss();
                         self.screen.set(Screen::Failed(message));
                         return;
                     }
                 };
-                if url != login::HOME || self.pending_post.with(|post| post.is_some()) {
+                if url != login::HOME || self.pending_url.with(|target| target.is_some()) {
                     self.preview.dismiss();
                 } else if !network().online() {
                     // A known offline start needs no WebView or timeout.
@@ -222,24 +230,50 @@ impl Browser {
             .load(WebLoad::new(url, vec![]).expect("no custom request headers"));
     }
 
+    fn reload(self, initial: &'static str) {
+        self.retry_height.set(0);
+        self.waiting.set(Some(0));
+        // A link tapped in cached Home can still be loading. Retry the
+        // destination the user chose, even if Android still reports Home.
+        if let Some(target) = self.pending_url.get() {
+            self.load(&target);
+        } else if initial == login::HOME && self.location.get() == Some(Page::Home) {
+            self.view.reload();
+        } else {
+            self.load(initial);
+        }
+    }
+
     fn open_cached(self, post: &cache::Post) {
         if !network().online() {
             self.notify("Reconnect to open this post on X.");
             return;
         }
-        let Some(url) = post.target().filter(|_| login::saved()) else {
+        if let Some(url) = post.target() {
+            self.open_from_home(url);
+        }
+    }
+
+    fn open_from_home(self, url: String) {
+        if !login::saved() {
             return;
-        };
+        }
+        if !network().online() {
+            self.notify("Reconnect to use X.");
+            return;
+        }
         match self.screen.get() {
-            Screen::Preparing => (),
+            Screen::Preparing => {
+                self.pending_url.replace(Some(url));
+            }
             Screen::Website(_) => {
-                self.pending_post.replace(Some(url.clone()));
+                self.pending_url.replace(Some(url.clone()));
                 self.preview.dismiss();
                 self.waiting.set(Some(0));
                 self.load(&url);
             }
             Screen::Offline | Screen::Failed(_) => {
-                self.pending_post.replace(Some(url));
+                self.pending_url.replace(Some(url));
                 self.open();
             }
         }
@@ -266,13 +300,20 @@ impl Browser {
         if !matches!(self.screen.get(), Screen::Website(_)) {
             return;
         }
-        if page.protected() || loading {
+        let changed = self.location.replace(Some(page)) != Some(page);
+        if page != Page::Home {
+            self.retry_height.set(0);
+        }
+        if page.protected() {
             self.phone_layout.set(PhoneLayout::Page);
-        } else if page != Page::Home && self.phone_layout.get() == PhoneLayout::HomeTimeline {
+        } else if matches!(self.phone_layout.get(), PhoneLayout::HomeTimeline(_))
+            && page != Page::Home
+            || self.phone_layout.get() == PhoneLayout::Detail && page != Page::Other
+        {
             self.phone_layout.set(PhoneLayout::BottomTabs);
         }
         if page.protected() {
-            self.pending_post.replace(None);
+            self.pending_url.replace(None);
         }
         // Discard the old cache even if X immediately redirects away from
         // sign-in, before Android finishes loading the login document.
@@ -296,6 +337,11 @@ impl Browser {
             self.protect_screen(protect);
         }
         if loading {
+            if changed && !protect && login::saved() {
+                // A history navigation can already have its controls.
+                // Reconcile just once, never reset the inset on each poll.
+                self.view.inject_java_script(PAGE_SCRIPT);
+            }
             return;
         }
         self.back_available.replace(can_go_back);
@@ -332,6 +378,9 @@ impl Browser {
         if page != Page::Login {
             self.view.inject_java_script(PAGE_SCRIPT);
             self.update_playback();
+            if page == Page::Home && self.waiting.get().is_none() {
+                self.view.inject_java_script(CHECK_READY);
+            }
         }
     }
 
@@ -352,11 +401,55 @@ impl Browser {
         }
     }
 
-    // Keep native startup UI and editors below the system icons. On live
-    // Home the page keeps its own controls clear of the status bar.
+    fn update_layout(self, message: &str) {
+        let requested = match message {
+            "xen:no-tabs" => PhoneLayout::Page,
+            "xen:tabs" => PhoneLayout::BottomTabs,
+            "xen:detail-tabs" => PhoneLayout::Detail,
+            "xen:home-tabs" => PhoneLayout::HomeTimeline(0),
+            _ => {
+                let Some(height) = message
+                    .strip_prefix("xen:home-tabs:")
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .filter(|height| (44..=320).contains(height))
+                else {
+                    return;
+                };
+                PhoneLayout::HomeTimeline(height)
+            }
+        };
+        // X can mount the tabs before the last script finishes loading.
+        // Handle those insets without relaxing screenshot protection.
+        let layout = match self.location.get() {
+            None => PhoneLayout::Page,
+            Some(page)
+                if page.protected()
+                    || self.signing_in.get()
+                    || (self.protected.get() && !login::saved()) =>
+            {
+                PhoneLayout::Page
+            }
+            Some(Page::Home) if matches!(requested, PhoneLayout::HomeTimeline(_)) => requested,
+            Some(Page::Other) if requested == PhoneLayout::Detail => requested,
+            _ if requested == PhoneLayout::Page => PhoneLayout::Page,
+            _ => PhoneLayout::BottomTabs,
+        };
+        if self.phone_layout.get() != layout {
+            self.phone_layout.set(layout);
+        }
+        if matches!(layout, PhoneLayout::HomeTimeline(1..)) {
+            self.preview.activate_pending(self);
+        }
+    }
+
+    // Only recognized scrolling headers can keep controls clear of the
+    // status bar. Editors, dialogs and sign-in keep their native inset.
     fn under_status_bar(self) -> bool {
         matches!(self.screen.get(), Screen::Website(_))
-            && self.phone_layout.get() == PhoneLayout::HomeTimeline
+            && matches!(
+                self.phone_layout.get(),
+                PhoneLayout::HomeTimeline(_) | PhoneLayout::Detail
+            )
             && self.waiting.get().is_none()
             && !self.preview.showing()
             && keyboard_height().0 == 0.
@@ -386,14 +479,7 @@ impl Browser {
         // WebView, including when returning from the background.
         let waiting = self.waiting;
         let preview = self.preview;
-        let reload = move || {
-            preview.dismiss();
-            waiting.set(Some(0));
-            // A stalled post should reopen the selected post, even when
-            // this WebView originally launched on Home.
-            let post = self.pending_post.get();
-            self.load(post.as_deref().unwrap_or(initial));
-        };
+        let reload = move || self.reload(initial);
         #[cfg(target_os = "android")]
         let reply = stored(android::preview::Probe::default());
         // History-only navigations can skip both WebView callbacks. Keep the
@@ -408,6 +494,7 @@ impl Browser {
                 }
                 if let Some(seconds) = waiting.get()
                     && seconds < SLOW_START_SECONDS
+                    && self.retry_height.get() == 0
                 {
                     waiting.set(Some(seconds + 1));
                 }
@@ -433,7 +520,7 @@ impl Browser {
             }
         });
         let destination = self
-            .pending_post
+            .pending_url
             .get()
             .filter(|_| initial == login::HOME)
             .unwrap_or_else(|| initial.to_owned());
@@ -451,13 +538,13 @@ impl Browser {
                 }
             })
             .pointer_events(move || {
-                if preview.showing() {
+                if preview.covers_controls(self) {
                     PointerEvents::None
                 } else {
                     PointerEvents::Auto
                 }
             })
-            .accessibility_elements_hidden(move || preview.showing())
+            .accessibility_elements_hidden(move || preview.covers_controls(self))
             .java_script_enabled(true)
             .allow_navigation(["x.com"])
             // On Android the early hook can run on the previous document.
@@ -470,21 +557,26 @@ impl Browser {
                 if message == "xen:video-attached" {
                     self.update_playback();
                 }
-                if matches!(message, "xen:tabs" | "xen:home-tabs" | "xen:no-tabs") {
-                    let layout = if self.protected.get() || message == "xen:no-tabs" {
-                        PhoneLayout::Page
-                    } else if message == "xen:home-tabs" && self.page.get() == Some(Page::Home) {
-                        PhoneLayout::HomeTimeline
-                    } else {
-                        PhoneLayout::BottomTabs
-                    };
-                    if self.phone_layout.get() != layout {
-                        self.phone_layout.set(layout);
+                self.update_layout(message);
+                if let Some(height) = message.strip_prefix("xen:home-retry:")
+                    .and_then(|value| value.parse::<u16>().ok())
+                    && self.location.get() == Some(Page::Home)
+                    && !self.signing_in.get()
+                    && login::saved()
+                {
+                    self.retry_height.set(height);
+                    waiting.set(Some(0));
+                    if height > 0 {
+                        preview.reveal_retry(height);
                     }
                 }
+                if message == "xen:home-selection" {
+                    preview.dismiss();
+                }
                 if message == "xen:ready" || message.starts_with("xen:ready:") {
+                    self.retry_height.set(0);
                     if let Some(layout) = message.strip_prefix("xen:ready:")
-                        && let Some(distance) = preview.scroll_distance(layout)
+                        && let Some(distance) = preview.scroll_distance(self, layout)
                     {
                         self.view.inject_java_script(format!(
                             "if (window === window.top && location.href === '{}' && !scrollY && !document.hidden) \
@@ -492,7 +584,7 @@ impl Browser {
                             login::HOME,
                         ));
                     }
-                    self.pending_post.replace(None);
+                    self.pending_url.replace(None);
                     // A scroll never pins the cache over a usable timeline.
                     // Also invalidate an in-flight read if the site won the race.
                     preview.dismiss();
@@ -508,7 +600,7 @@ impl Browser {
                     self.menu_back.replace((ticket, Some(result == "menu")));
                 }
                 if message == "xen:account-change" {
-                    self.pending_post.replace(None);
+                    self.pending_url.replace(None);
                     preview.dismiss();
                     #[cfg(target_os = "android")]
                     android::preview::clear();
@@ -520,7 +612,7 @@ impl Browser {
             })
             .on_navigation_state_change(move |event: &WebNavigation| {
                 let Some(page) = login::page(&event.url) else {
-                    self.pending_post.replace(None);
+                    self.pending_url.replace(None);
                     preview.dismiss();
                     self.screen
                         .set(Screen::Failed("This page is outside x.com."));
@@ -535,7 +627,7 @@ impl Browser {
                 }
             })
             .on_error(move |message: &str| {
-                self.pending_post.replace(None);
+                self.pending_url.replace(None);
                 if message.contains("not granted") || message.contains("ERR_ACCESS_DENIED") {
                     self.notify("This link leaves x.com and can’t open in Xen.");
                 } else {
@@ -678,6 +770,7 @@ pub fn root() -> View {
         owner: Owner::current(),
         view: element_ref(),
         screen: signal(Screen::Preparing),
+        location: stored(None),
         page: stored(None),
         protected: stored(true),
         signing_in: stored(false),
@@ -685,8 +778,9 @@ pub fn root() -> View {
         back_available: stored(false),
         menu_back: stored((0, None)),
         preview: preview::Preview::new(),
+        retry_height: signal(0),
         waiting: signal(Some(0)),
-        pending_post: stored(None),
+        pending_url: stored(None),
         notice: signal(None),
     };
     on_back_press(move || app.back());
@@ -735,8 +829,14 @@ pub fn root() -> View {
                 .child(app.preview.overlay(app)),
         )
         .child(dynamic(move || {
-            app.notice
-                .get()
-                .map(|message| text(message).p_3().text_color(TEXT).bg(BACKGROUND))
+            app.notice.get().map(|message| {
+                view()
+                    .absolute()
+                    .bottom(move || px(safe_area().bottom.0 + keyboard_height().0 + 90.))
+                    .left(px(12.))
+                    .right(px(88.))
+                    .pointer_events(PointerEvents::None)
+                    .child(text(message).p_3().text_color(TEXT).bg(BACKGROUND))
+            })
         }))
 }

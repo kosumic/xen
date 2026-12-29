@@ -6,9 +6,9 @@ use super::{keystore, location, login, on_ui, web_view};
 use crate::site::{
     cache::{
         MAX_AGE,
-        record::{Archive, Crop, Entry, MAX_FILE, Sample},
+        record::{Archive, Card, Crop, Entry, MAX_FILE, Sample},
     },
-    preview::{CachedRow, SavedHome},
+    preview::{CachedCard, CachedRow, SavedFeed, SavedHome},
 };
 use nsh::{
     jni::{JNIEnv, errors::Result},
@@ -67,9 +67,21 @@ fn optional<T>(work: impl FnOnce(&mut JNIEnv<'_>) -> Result<Option<T>>) -> Optio
 struct Frame {
     pixels: Option<bitmap::Bitmap>,
     session: u64,
+    display: [u16; 4],
+}
+
+fn display() -> [u16; 4] {
+    let size = window();
+    [
+        size.width.0.round() as u16,
+        size.height.0.round() as u16,
+        (font_scale() * 100.).round() as u16,
+        dark() as u16,
+    ]
 }
 
 async fn capture(node: NodeId, scroll: i32, session: u64, pictures: bool) -> Option<Frame> {
+    let display = display();
     on_ui(move |env| {
         let Some(page) = web_view(env, node)? else {
             return Ok(None);
@@ -88,7 +100,11 @@ async fn capture(node: NodeId, scroll: i32, session: u64, pictures: bool) -> Opt
         } else {
             None
         };
-        Ok(Some(Frame { pixels, session }))
+        Ok(Some(Frame {
+            pixels,
+            session,
+            display,
+        }))
     })
     .await
     .ok()
@@ -121,17 +137,88 @@ fn encode(frame: &Frame, sample: Sample, time: u64, previous: Option<Archive>) -
         let rect = rect?;
         optional(|env| pixels.thumbnail(env, &rect, edge))
     };
+    let still = |index| {
+        let image = sample.stills.iter().find(|image| image.row == index)?;
+        optional(|env| bitmap::encode_still(env, image))
+    };
+    let [w, h, ..] = frame.display;
+    let bounds = |area: &Crop| area.pixels(w.into(), h.into());
+    let mut end = 0;
     let entries = sample
         .rows
         .into_iter()
-        .map(|row| Entry {
-            saved: time,
-            post: row.post,
-            avatar: crop(row.avatar, 88),
-            photo: crop(row.photo, 360),
+        .enumerate()
+        .map(|(index, row)| {
+            let photo = still(Some(index)).or_else(|| crop(row.photo, 360));
+            let card = row.card.and_then(|area| {
+                let (left, top, width, height) = bounds(&area)?;
+                if top < end || left > 2 || width + 3 < i32::from(w) {
+                    return None;
+                }
+                end = top + height;
+                let video = if let Some([x, vw, vh]) = row.continuation {
+                    photo.as_ref()?;
+                    if row.post.media != Some(crate::site::cache::Media::Video)
+                        || vw < 112
+                        || vh < 2
+                        || x.saturating_add(vw) > w.saturating_add(1)
+                        || vh > h.saturating_add(h / 2)
+                    {
+                        return None;
+                    }
+                    Some([x, height as u16, vw, vh])
+                } else if let Some(rect) = row.frame {
+                    // WebView draws a black surface in place of playing
+                    // video. The still is layered in exactly this space.
+                    photo.as_ref()?;
+                    let (x, y, vw, vh) = bounds(&rect)?;
+                    if x < left || y < top || x + vw > left + width || y + vh > end {
+                        return None;
+                    }
+                    Some([(x - left) as u16, (y - top) as u16, vw as u16, vh as u16])
+                } else if row.post.media == Some(crate::site::cache::Media::Video)
+                    && photo.is_none()
+                {
+                    return None;
+                } else {
+                    None
+                };
+                Some(Card {
+                    image: crop(Some(area), 1080)?,
+                    height: height as u16,
+                    video,
+                })
+            });
+            Entry {
+                saved: time,
+                post: row.post,
+                avatar: crop(row.avatar, 88),
+                photo,
+                card,
+            }
         })
         .collect();
     let mut archive = previous.unwrap_or_default();
+    if archive.display != frame.display {
+        archive.sizes.clear();
+        archive.typography = None;
+        archive.footer = None;
+        for entry in &mut archive.posts {
+            entry.card = None;
+        }
+    }
+    archive.display = frame.display;
+    archive.typography = sample.typography.or(archive.typography);
+    if let Some(footer) = crop(sample.footer, 1080) {
+        archive.footer = Some(footer);
+    }
+    if !sample.labels.is_empty() {
+        archive.labels = sample.labels;
+        archive.sizes = sample.sizes;
+    }
+    if let Some(icon) = still(None).or_else(|| crop(sample.account, 80)) {
+        archive.account = Some(icon);
+    }
     archive.merge(sample.tab, entries, time);
     archive.encode(time)
 }
@@ -175,7 +262,7 @@ async fn save(frame: Frame, sample: Sample) {
     .await;
 }
 
-fn restore(data: &[u8], time: u64) -> Option<SavedHome> {
+fn restore(data: &[u8], time: u64, display: [u16; 4]) -> Option<SavedHome> {
     // Preserve the existing single-picture format on upgrade.
     if data.starts_with(&[0xff, 0xd8]) {
         return optional(|env| bitmap::decode(env, data)).map(SavedHome::Image);
@@ -184,19 +271,50 @@ fn restore(data: &[u8], time: u64) -> Option<SavedHome> {
     let posts = archive
         .posts
         .into_iter()
-        .map(|entry| CachedRow {
-            post: entry.post,
-            saved: entry.saved,
-            avatar: optional(|env| bitmap::thumbnail(env, entry.avatar)),
-            photo: optional(|env| bitmap::thumbnail(env, entry.photo)),
+        .map(|entry| {
+            let photo = optional(|env| bitmap::thumbnail(env, entry.photo));
+            let card = entry
+                .card
+                .filter(|card| {
+                    archive.display == display && (card.video.is_none() || photo.is_some())
+                })
+                .and_then(|card| {
+                    Some(CachedCard {
+                        image: optional(|env| bitmap::thumbnail(env, Some(card.image)))?,
+                        height: card.height,
+                        video: card.video,
+                    })
+                });
+            CachedRow {
+                post: entry.post,
+                saved: entry.saved,
+                avatar: optional(|env| bitmap::thumbnail(env, entry.avatar)),
+                photo,
+                card,
+            }
         })
         .collect();
-    Some(SavedHome::Posts(posts))
+    Some(SavedHome::Posts(SavedFeed {
+        posts,
+        tab: archive.tab,
+        labels: archive.labels,
+        typography: archive.typography.filter(|_| archive.display == display),
+        sizes: if archive.display == display {
+            archive.sizes
+        } else {
+            Vec::new()
+        },
+        footer: (archive.display == display)
+            .then(|| optional(|env| bitmap::thumbnail(env, archive.footer)))
+            .flatten(),
+        account: optional(|env| bitmap::thumbnail(env, archive.account)),
+    }))
 }
 
 pub(crate) async fn load() -> Option<SavedHome> {
     let path = path()?;
     let session = current();
+    let display = display();
     let result = blocking(move || {
         let _io = FILE_IO.lock().unwrap();
         if current() != session {
@@ -204,7 +322,7 @@ pub(crate) async fn load() -> Option<SavedHome> {
         }
         let _ = fs::remove_file(path.with_extension("tmp"));
         let time = now()?;
-        let saved = read(&path, time).and_then(|data| restore(&data[8..], time));
+        let saved = read(&path, time).and_then(|data| restore(&data[8..], time, display));
         if saved.is_none() && *SESSION.lock().unwrap() == session {
             let _ = fs::remove_file(path);
         }
@@ -218,7 +336,7 @@ pub(crate) async fn load() -> Option<SavedHome> {
 const CHECK_HOME: &str = concat!(
     "(() => { if (window.top !== window || location.href !== 'https://x.com/home') return;\n",
     include_str!("../preview.js"),
-    "\nconst sample = sampleHome(); if (sample) window.nsh.postMessage('xen:preview:__TICKET__:' + JSON.stringify(sample)); })();"
+    "\nconst sample = sampleHome(__PIXELS__); if (sample) window.nsh.postMessage('xen:preview:__TICKET__:' + JSON.stringify(sample)); })();"
 );
 
 #[derive(Default)]
@@ -255,16 +373,19 @@ impl Recorder {
         &mut self,
         browser: crate::site::Browser,
         reply: Stored<Probe>,
+        pixels: bool,
     ) -> Option<Sample> {
         self.ticket = self.ticket.wrapping_add(1);
         reply.replace(Probe {
             waiting: Some(self.ticket),
             result: None,
         });
-        browser
-            .view
-            .inject_java_script(CHECK_HOME.replace("__TICKET__", &self.ticket.to_string()));
-        for _ in 0..4 {
+        browser.view.inject_java_script(
+            CHECK_HOME
+                .replace("__TICKET__", &self.ticket.to_string())
+                .replace("__PIXELS__", if pixels { "true" } else { "false" }),
+        );
+        for _ in 0..if pixels { 8 } else { 4 } {
             timer(Duration::from_millis(25)).await;
             if reply.with(|probe| probe.waiting.is_none()) {
                 break;
@@ -314,7 +435,7 @@ impl Recorder {
         let Some(node) = browser.view.node() else {
             return;
         };
-        let Some(sample) = self.sample(browser, reply).await else {
+        let Some(mut sample) = self.sample(browser, reply, false).await else {
             return;
         };
         // Also notice tab changes and nested scrolling at an unchanged
@@ -328,13 +449,22 @@ impl Recorder {
             return;
         }
         let pictures = sample.rows.is_empty()
+            || sample.footer.is_some()
+            || sample.account.is_some()
             || sample
                 .rows
                 .iter()
-                .any(|row| row.avatar.is_some() || row.photo.is_some());
+                .any(|row| row.avatar.is_some() || row.photo.is_some() || row.card.is_some());
         if let Some(frame) = capture(node, y, session, pictures).await
-            && self.sample(browser, reply).await.as_ref() == Some(&sample)
+            && let Some(mut checked) = self.sample(browser, reply, true).await
         {
+            // A video can advance between samples. Compare its visible
+            // bounds and post identity, never the changing frame bytes.
+            let stills = std::mem::take(&mut checked.stills);
+            if checked != sample {
+                return;
+            }
+            sample.stills = stills;
             self.saved = Some(stamp);
             self.cooldown = 3;
             spawn(save(frame, sample));

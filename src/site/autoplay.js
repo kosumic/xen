@@ -1,13 +1,14 @@
 // Work only with inline players the live page already supplied. Never tap
 // a post or a poster, fetch a media URL, or replace X's player.
-function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive}) {
+function timelinePlayback({videos, post, player, feed, ownerOf, visible, recovering, passive}) {
   const tried = new WeakMap();
+  const parked = new WeakMap();
   const speaker = inlineSoundButton();
   const badges = inlineVideoBadges(item => update(null, item));
   const audio = document.getElementsByTagName("audio");
   const sheets = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
   let allowed = false, focused = true, managed, looping, scheduled, timer, frame;
-  let foreground, recovery, picked;
+  let foreground, recovery, picked, swipeUntil = 0;
 
   function source(video) {
     // Android can retain currentSrc after a recycled post clears its
@@ -97,16 +98,17 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     }
   }
 
-  function start(item, resume) {
+  function start(item, resume, settling = false) {
     const {video, src} = item;
     // Resume the same clip with its existing sound setting.
     if (!resume || tried.get(video) !== src || !video.currentTime) video.muted = true;
     tried.set(video, src);
     managed = item;
-    // X can interrupt its inline player a few frames into a muted
-    // automatic start. Manual play, recovery and browser controls are
-    // never eligible for another attempt.
-    if (!resume && !video.controls && item.surface !== video) item.startup = {path: location.pathname};
+    // Home sometimes interrupts a muted autoplay twice while settling
+    // after a swipe. A manual start never arms automatic recovery.
+    if ((!resume || settling) && !video.controls && item.surface !== video) {
+      item.startup = {path: location.pathname, settling};
+    }
     remember(item);
     video.playsInline = true;
     video.play().then(() => {
@@ -126,10 +128,36 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (managed) managed.startup = null;
   }
 
+  function fullyVisible(box) {
+    const edge = Math.min(16, box.height * .05);
+    return box.top >= -edge && box.bottom <= innerHeight + edge &&
+      box.left >= -1 && box.right <= innerWidth + 1;
+  }
+
+  // A recycled cell can start a muted video entirely outside the screen
+  // just as X pauses the one in view. This isn't a switch of players.
+  function offscreenPreview(video) {
+    if (video.tagName !== "VIDEO" || !video.muted || video.controls || video.srcObject ||
+        !allowed || navigator.connection?.saveData || video === picked?.video ||
+        !video.closest(post) || video.closest("aside,nav,form")) return false;
+    const r = video.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && (r.bottom <= 0 || r.top >= innerHeight);
+  }
+
   function interrupted(item) {
     const attempt = managed?.startup;
-    return attempt && same(item, managed) && item.video.muted && !item.video.controls &&
-      attempt.path === location.pathname && performance.now() < attempt.retryUntil;
+    if (!attempt || !same(item, managed) || !item.video.muted || item.video.controls ||
+        attempt.path !== location.pathname || item.video.readyState < 2 || attempt.began === undefined ||
+        (attempt.settling && !fullyVisible(item.box))) return false;
+    // Android can report paused one frame before the pause event. Make
+    // the same decision in both frames to avoid flashing the play icon.
+    const now = performance.now();
+    if (now - attempt.began <= (attempt.settling ? 400 : 1500)) attempt.retryUntil ??= now + 900;
+    return now < attempt.retryUntil;
+  }
+
+  function settlingAfterSwipe(item) {
+    return performance.now() < swipeUntil && fullyVisible(item.box) && item.video.muted;
   }
 
   // X can pause the centered clip and start the next preview a few
@@ -144,6 +172,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
 
   function release() {
     cancelStartup();
+    swipeUntil = 0;
     clearTimeout(recovery);
     recovery = foreground = picked = null;
   }
@@ -162,9 +191,10 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (!video.isConnected || video.controls || video.ended || video.seeking || video.srcObject) return;
     const item = candidate(video);
     if (!same(current, item)) return;
-    // Only intervene when one player is in the middle third and the
-    // other is at the edge. Normal scrolling still hands off to a new post.
-    if (offset(item.box) <= 1/6 && offset(preview.box) >= .3) return item;
+    // A short swipe can move a fully visible clip outside the middle
+    // third. A cropped, muted preview at the edge must not displace it.
+    if (offset(preview.box) >= .3 &&
+        (offset(item.box) <= 1/6 || (fullyVisible(item.box) && !fullyVisible(preview.box)))) return item;
   }
 
   function preferCenter(next, fresh) {
@@ -189,11 +219,11 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
       const item = centered(current, next);
       if (!item) return;
       for (const track of audio) if (!track.paused) return;
-      for (const v of videos) if (!v.paused && v !== next && v !== item.video) return;
+      for (const v of videos) if (!v.paused && v !== next && v !== item.video && !offscreenPreview(v)) return;
       if (!fresh) current.correctedUntil = performance.now() + 1200;
       next.pause();
       tried.delete(next);
-      if (item.video.paused) start(item, !fresh);
+      if (item.video.paused) start(item, !fresh, !fresh && settlingAfterSwipe(item));
     }, 180);
     return true;
   }
@@ -205,9 +235,13 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
 
     // Keep the current player through a small scroll. Otherwise choose
     // the clip closest to the middle, giving an existing player priority.
-    let best, nearest, playing, distance = Infinity, busy = false;
+    let best, nearest, playing, outside, distance = Infinity, busy = false;
     for (const video of videos) {
       if (!video.paused) {
+        if (offscreenPreview(video)) {
+          (outside ??= []).push(video);
+          continue;
+        }
         if (playing) busy = true;
         playing = video;
       }
@@ -216,6 +250,7 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
         if (!video.paused && video !== managed?.video && (!video.muted || video.srcObject)) busy = true;
         continue;
       }
+      parked.delete(video);
       const score = offset(item.box);
       if (!nearest || score < offset(nearest.box)) nearest = item;
       if (!best || (!video.paused && best.video.paused) ||
@@ -225,6 +260,18 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
       }
     }
     if (!best) return clear();
+    if (outside && !busy) for (const video of outside) {
+      // Correct a stale start once. Don't fight a refusal or keep
+      // restarting playback if the website insists on this preview.
+      const src = source(video);
+      if (!src || parked.get(video) === src) continue;
+      parked.set(video, src);
+      video.pause();
+      tried.delete(video);
+    }
+    // The website can pause during a swipe. Keep the playing controls in
+    // place while the gesture handler decides whether to resume the clip.
+    if (!playing && !busy && foreground && recovering(foreground.video)) return unschedule();
     // WebView can draw a frame after changing both players' paused
     // flags but before dispatching play. Check the same handoff here
     // before replacing the foreground clip and losing its sound setting.
@@ -258,11 +305,11 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
     if (!canStart || (needsTap && !manual)) return unschedule();
     if (manual || same(best, settled)) {
       unschedule();
-      start(best, manual || retry);
+      start(best, manual || retry, !manual && retry && !managed.startup.settling && settlingAfterSwipe(best));
     } else if (!same(best, scheduled)) {
       unschedule();
       scheduled = best;
-      timer = setTimeout(() => update(best), 180);
+      timer = setTimeout(() => update(best), retry && managed.startup.settling ? 420 : 180);
     }
   }
 
@@ -284,6 +331,9 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   for (const name of ["pointerdown", "touchstart"]) {
     document.addEventListener(name, cancelStartup, passive);
   }
+  document.addEventListener("touchmove", e => {
+    if (e.touches.length === 1) swipeUntil = performance.now() + 1500;
+  }, passive);
   document.addEventListener("seeking", ({target}) => {
     if (target === managed?.video) cancelStartup();
   }, passive);
@@ -302,20 +352,10 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   document.addEventListener("pause", ({target}) => {
     if (target === picked?.video) picked = null;
     if (target === foreground?.video) foreground.pausedAt = performance.now();
-    const attempt = managed?.startup;
-    if (!attempt || target !== managed.video) return;
-    // A rejected play() or an immediate refusal must wait for a tap.
-    // Reuse the normal settle timer so a scroll, another player or
-    // leaving Home can still cancel the recovery.
-    const now = performance.now();
-    if (target.paused && !target.ended && !target.seeking && target.readyState >= 2 &&
-        attempt.began !== undefined && now - attempt.began <= 1500 && !attempt.retryUntil) {
-      attempt.retryUntil = now + 900;
-      update();
-    } else cancelStartup();
   }, passive);
   document.addEventListener("play", ({target}) => {
     if (target === managed?.video && managed.startup?.retryUntil) cancelStartup();
+    if (offscreenPreview(target) && available()) return refresh();
     if (preferCenter(target)) return refresh();
     if (target === foreground?.video) foreground.pausedAt = 0;
     // Don't count a muted start at zero while the page prepares its poster
@@ -391,6 +431,14 @@ function timelinePlayback({videos, post, player, feed, ownerOf, visible, passive
   refresh();
   return {
     refresh,
+    offscreenPreview,
+    resumed(video) {
+      if (managed?.video === video && source(video) === managed.src && !video.paused &&
+          video.muted && !video.controls && !video.srcObject && managed.surface !== video &&
+          allowed && available() && performance.now() < swipeUntil) {
+        managed.startup = {path: location.pathname, settling: true, began: performance.now()};
+      }
+    },
     setActive(enabled, autoplay) {
       allowed = autoplay;
       if (enabled) refresh();
@@ -447,16 +495,13 @@ function inlineVideoBadges(onPlay) {
   const button = document.createElement("button");
   const center = inlineVideoAnchor(button, "center");
   button.type = "button";
-  button.setAttribute("aria-label", "Play here in timeline");
+  button.setAttribute("aria-label", "Play video in timeline");
   button.style.cssText = "position:absolute;left:0;top:0;z-index:15;box-sizing:border-box;" +
-    "display:flex;align-items:center;justify-content:center;gap:8px;width:max-content;min-width:48px;min-height:48px;" +
-    "padding:8px 15px;margin:0;border:1px solid #ffffff40;border-radius:999px;background:rgba(0,0,0,.78);" +
-    "color:white;font:700 14px/1 system-ui,sans-serif;white-space:nowrap;cursor:pointer;touch-action:manipulation";
+    "display:grid;place-items:center;width:48px;height:48px;padding:0;margin:0;border:2px solid #fff;" +
+    "border-radius:50%;background:#1d9bf0;color:white;cursor:pointer;touch-action:manipulation";
   const triangle = document.createElement("span");
-  triangle.style.cssText = "border:7px solid transparent;border-right:0;border-left:11px solid currentColor";
-  const caption = document.createElement("span");
-  caption.textContent = "Play here";
-  button.append(triangle, caption);
+  triangle.style.cssText = "margin-left:4px;border:10px solid transparent;border-right:0;border-left:16px solid currentColor";
+  button.append(triangle);
   let selected;
   button.addEventListener("click", e => {
     e.preventDefault();
@@ -564,8 +609,6 @@ function inlineVideoBadges(onPlay) {
       if (!target || !owner.contains(target) || (inlineVideoControl(target, box, rendered) &&
           !next.has(target.closest(actions)))) return clear();
       selected = item;
-      // Keep a full-size tap target even on a small multi-video tile.
-      caption.hidden = box.width < 168;
       center(owner, box);
     } else {
       selected = null;

@@ -1,6 +1,6 @@
 // The one-second foreground check also covers history and CSS-only changes.
 // Watch new content between checks so a usable page can take over immediately.
-function watchStartup(onReady) {
+function watchStartup(onReady, onRetry) {
   if (!document.body) return;
   const key = Symbol.for("dev.kosumi.xen.startup");
   if (window[key]) return window[key]();
@@ -36,21 +36,70 @@ function watchStartup(onReady) {
     if (rows.length) return rows;
   }
 
+  const prompt = 'input:not([type="hidden"]),textarea,select,[contenteditable="true"],dialog,[role="dialog"],[role="alertdialog"],' +
+    '[role="menu"],[aria-modal="true"],[data-testid="sheetDialog"],[data-testid="Drawer-Header"],[data-slot="xds-menu-content"]';
+  const main = ':is(main,[role="main"],[data-testid="primaryColumn"])';
+  const cards = 'article,[role="article"],[data-testid="tweet"]';
+  function hasPosts() {
+    return Array.from(document.querySelectorAll(cards)).some(card =>
+      !card.closest('[aria-busy="true"],[aria-hidden="true"],[inert]') && visible(card));
+  }
+  const retryLabel = action => /^(?:Retry|Try again)$/i.test((action.innerText ?? action.textContent).trim());
+  function retryButton() {
+    if (!onRetry || !/^\/home\/?$/.test(location.pathname) || location.search || location.hash) return;
+    for (const action of document.querySelectorAll(main + ' :is(button,[role="button"])')) {
+      if (action.closest('header,nav,aside,article,form,[role="tablist"],[aria-busy="true"],[aria-hidden="true"],[inert]') ||
+          !retryLabel(action) || !visible(action)) continue;
+      const area = action.closest(main);
+      if (/Something went wrong\.\s*Try reloading/i.test(area.innerText)) return action;
+    }
+  }
+
+  // X owns Retry. Leave its click alone and give the request time to
+  // change the page. If that same failure persists, reload Home once.
+  const retryKey = Symbol.for("dev.kosumi.xen.retry");
+  if (onRetry && !window[retryKey]) {
+    let fallback, active;
+    function cancelRetry() {
+      clearTimeout(fallback);
+      active?.removeAttribute("data-xen-retrying");
+      active = null;
+    }
+    window[retryKey] = cancelRetry;
+    window.addEventListener("pagehide", cancelRetry);
+    window.navigation?.addEventListener("navigatesuccess", cancelRetry);
+    document.addEventListener("click", event => {
+      const button = event.target.closest?.('button,[role="button"]');
+      if (!event.isTrusted) return;
+      if (active) cancelRetry();
+      if (!button || !/^\/home\/?$/.test(location.pathname) || !retryLabel(button) ||
+          any(prompt) || retryButton() !== button || hasPosts()) return;
+      const url = location.href;
+      active = button;
+      button.setAttribute("data-xen-retrying", "");
+      fallback = setTimeout(() => {
+        cancelRetry();
+        if (location.href === url && !document.hidden && !document.fullscreenElement &&
+            !any(prompt) && !hasPosts() && retryButton()) {
+          onRetry(0);
+          location.reload();
+        }
+      }, 3000);
+    }, true);
+  }
+
   function ready() {
-    // Never cover an account prompt, an error, or a menu with old posts.
-    if (any('input:not([type="hidden"]),textarea,select,dialog,[role="dialog"],[role="alertdialog"],' +
-        '[role="alert"],[role="menu"],[aria-modal="true"],[data-testid="sheetDialog"]')) return true;
+    // Never cover an account prompt or a menu with old posts.
+    if (any(prompt)) return true;
 
     if (/^\/home\/?$/.test(location.pathname)) {
       // X mounts the header, tabs and compose button before the timeline.
-      if (any('[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
-      for (const card of document.querySelectorAll('article,[role="article"],[data-testid="tweet"]')) {
-        if (!card.closest('[aria-busy="true"],[aria-hidden="true"],[inert]') && visible(card)) return "posts";
-      }
-      // Some retry and onboarding screens have a single action with no alert.
-      for (const action of document.querySelectorAll(
-        ':is(main,[role="main"],[data-testid="primaryColumn"]) :is(button,[role="button"])'
-      )) {
+      if (hasPosts()) return "posts";
+      const retry = retryButton();
+      if (retry) return retry;
+      if (any('[role="alert"],[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
+      // Some onboarding screens have a single action with no alert.
+      for (const action of document.querySelectorAll(main + ' :is(button,[role="button"])')) {
         if (!action.closest('header,nav,[role="navigation"],[role="banner"],[role="tablist"],' +
             '[role="progressbar"],[aria-busy="true"],[aria-hidden="true"],[inert],[disabled],[aria-disabled="true"],' +
             '[role="tab"],[data-testid="TopNavBar" i],[data-compose-fab],' +
@@ -59,7 +108,7 @@ function watchStartup(onReady) {
       return false;
     }
 
-    if (any('article,[role="article"],[data-testid="tweet"],[role="tab"],nav a')) return true;
+    if (any('[role="alert"],article,[role="article"],[data-testid="tweet"],[role="tab"],nav a')) return true;
     // A single close button can appear before the sign-in choices load.
     let count = 0;
     for (const button of document.querySelectorAll('button,[role="button"]')) {
@@ -68,7 +117,7 @@ function watchStartup(onReady) {
     return false;
   }
 
-  let frame;
+  let frame, retryHeight = 0;
   const observer = new MutationObserver(() => {
     if (!frame) frame = requestAnimationFrame(check);
   });
@@ -76,7 +125,23 @@ function watchStartup(onReady) {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     const result = ready();
+    // Keep the site's actual error and its hit target above the local
+    // rows. An empty timeline with Retry is still waiting for live posts.
+    if (result instanceof Element) {
+      const top = parseFloat(document.documentElement.style.getPropertyValue("--xen-top")) || 0;
+      const height = Math.ceil(result.getBoundingClientRect().bottom - top) + 12;
+      if (height !== retryHeight) {
+        retryHeight = height;
+        onRetry(height);
+      }
+      return;
+    }
+    if (retryHeight) {
+      retryHeight = 0;
+      onRetry(0);
+    }
     if (!result) return;
+    window[retryKey]?.();
     observer.disconnect();
     delete window[key];
     onReady(result === "posts" ? homeLayout() : undefined);

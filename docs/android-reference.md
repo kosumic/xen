@@ -23,6 +23,18 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Cold starts and post detail in Xen 0.6.18
+
+Xen initially places saved posts under local Home controls. As soon as X mounts its header and tabs, the website handles those controls while the same saved list remains scrollable. On a signed-in Pixel cold start, the first sample at one second showed cached content. At three seconds the website’s header and tabs were present. Around five seconds in, live posts replaced the cached rows. These measurements describe one launch. They depend on X’s response time and the WebView cache.
+
+The Pixel’s Home header used a 35 dp account button. X painted the picture behind a transparent image, so checking the image alone missed it. Xen now also checks the visible button. It keeps up to one screen of rendered post layouts, with a small still for a video when WebView allows frame capture. A tall video can keep its header and the original aspect ratio even when its lower edge is offscreen. The appearance is discarded if the window, font scale or theme changes. Tapping a saved row opens the corresponding post. Its pictured controls only become individual actions once X supplies the live post.
+
+On the Pixel, X paused a fully visible player twice shortly after a swipe. On another occasion a muted player started entirely above the viewport. Xen’s former **Play here** button appeared in response to the pause. Xen now waits for recovery before showing a round Play icon, gives the visible clip priority over an offscreen muted preview, and limits retries to avoid fighting a pause. Android WebView tests reproduce both cases with locally generated clips and check that taps, seeking and leaving the timeline cancel recovery.
+
+The Home error with a blue **Retry** button previously counted as a successful load. Xen now leaves that button exposed above saved rows. In an Android WebView with a simulated failure, a successful Retry produced no extra navigation. When the handler left the error unchanged, Xen reloaded Home once after three seconds. A menu opening after the tap prevented the reload.
+
+On the 960 × 2142 Pixel, the bottom tabs ended at y = 2088 during loading. The remaining 54 pixels were Android’s gesture area. On a post, a 56 dp reversal brought back 56 dp of the title bar. The reply shortcut stayed 8 dp above the tabs or gesture area and opened the page’s own reply action in the test fixture.
+
 ## Scrolling on Home in Xen 0.6.17
 
 In the supplied Pixel recording, the bottom edge of the expanded header sits at y = 396 on a 960 × 2142 display. I tracked the underline below the selected timeline and compared its motion with the posts. Across 198 moving frames with the header partly visible, their vertical displacements agreed within one pixel. The header could stop partway through a swipe. A blur remained at the top after the tabs scrolled out of view.

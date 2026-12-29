@@ -37,6 +37,8 @@ function keepInlineVideoPlaying() {
   }
 
   function cancel() {
+    // If the player stayed paused, expose its normal controls again.
+    if (swipe?.video.paused) playback.refresh();
     clearTimeout(timeout);
     clearTimeout(settled);
     settled = null;
@@ -52,7 +54,8 @@ function keepInlineVideoPlaying() {
     const candidate = swipe;
     settled = null;
     if (!candidate.video.paused || !feed() || !current(candidate)) return cancel();
-    if (candidate.released || candidate.resumedAt !== undefined) {
+    const final = candidate.released || candidate.resumedAt !== undefined;
+    if (final) {
       cancel();
     } else {
       // An early recovery can be interrupted by a later scroll event.
@@ -60,7 +63,9 @@ function keepInlineVideoPlaying() {
       candidate.requested = true;
       candidate.scrolled = false;
     }
-    candidate.video.play().catch(() => {
+    candidate.video.play().then(() => {
+      if (final && !swipe && current(candidate)) playback.resumed(candidate.video);
+    }, () => {
       if (swipe === candidate) cancel();
     });
   }
@@ -130,6 +135,7 @@ function keepInlineVideoPlaying() {
     settle();
   }, passive);
   document.addEventListener("play", e => {
+    if (swipe && e.target !== swipe.video && playback.offscreenPreview(e.target)) return;
     if (swipe?.video !== e.target || !swipe.requested) return cancel();
     swipe.requested = false;
     swipe.resumedAt = swipe.distance;
@@ -150,7 +156,11 @@ function keepInlineVideoPlaying() {
   window.addEventListener("pagehide", cancel);
   window.addEventListener("popstate", cancel);
 
-  const playback = timelinePlayback({videos, post, player, feed, ownerOf, visible, passive});
+  function recovering(video) {
+    return swipe?.video === video && (swipe.vertical || swipe.scrolled) && current(swipe);
+  }
+
+  const playback = timelinePlayback({videos, post, player, feed, ownerOf, visible, recovering, passive});
   window[key] = {
     refresh: playback.refresh,
     setActive(enabled, autoplay) {

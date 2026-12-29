@@ -1,7 +1,9 @@
-//! The first frame of Home can come from local storage. The live page
-//! takes over as soon as posts, account controls or a prompt are ready.
+//! Home can show local rows between the live controls before X supplies
+//! its timeline. Cached posts and pictures never cross into JavaScript.
+mod home;
+
 use super::{
-    BACKGROUND, BLUE, Browser, SLOW_START_SECONDS, Screen, action,
+    BACKGROUND, BLUE, Browser, PhoneLayout, SLOW_START_SECONDS, Screen, action,
     cache::{MAX_AGE, Media, Post},
     login,
 };
@@ -18,11 +20,30 @@ const RULE: AdaptiveColor = AdaptiveColor::rgb(0xeff3f4, 0x2f3336);
 const SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xeff3f4, 0x16181c);
 
 #[derive(Clone, PartialEq)]
+pub(super) struct CachedCard {
+    pub image: ImageSrc,
+    pub height: u16,
+    pub video: Option<[u16; 4]>,
+}
+
+#[derive(Clone, PartialEq)]
 pub(super) struct CachedRow {
     pub post: Post,
     pub saved: u64,
     pub avatar: Option<ImageSrc>,
     pub photo: Option<ImageSrc>,
+    pub card: Option<CachedCard>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct SavedFeed {
+    pub posts: Vec<CachedRow>,
+    pub tab: u16,
+    pub labels: Vec<String>,
+    pub sizes: Vec<[u16; 2]>,
+    pub typography: Option<[u16; 2]>,
+    pub footer: Option<ImageSrc>,
+    pub account: Option<ImageSrc>,
 }
 
 // The host-side NSH descriptor has no Android cache.
@@ -30,7 +51,7 @@ pub(super) struct CachedRow {
 #[derive(PartialEq)]
 pub(super) enum SavedHome {
     Image(ImageSrc),
-    Posts(Vec<CachedRow>),
+    Posts(SavedFeed),
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +60,8 @@ pub(super) struct Preview {
     content: Signal<Option<Rc<SavedHome>>>,
     // Row and its top in the viewport, only after the user scrolls.
     position: Stored<Option<(usize, i32)>>,
+    // Zero opens the site's account drawer. Timelines are one-based.
+    pending: Stored<Option<u16>>,
 }
 
 impl Preview {
@@ -47,6 +70,7 @@ impl Preview {
             request: stored(0),
             content: signal(None),
             position: stored(None),
+            pending: stored(None),
         }
     }
 
@@ -69,18 +93,20 @@ impl Preview {
     pub fn dismiss(self) {
         self.request.replace(self.request.get().wrapping_add(1));
         self.position.replace(None);
+        self.pending.replace(None);
         self.content.set(None);
     }
 
     // Compare locally. Only a scroll distance goes back to the website.
     // Never search for a missing post or hold up the switch to live Home.
-    pub fn scroll_distance(self, layout: &str) -> Option<i32> {
+    pub fn scroll_distance(self, app: Browser, layout: &str) -> Option<i32> {
         let (index, top) = self.position.get()?;
         let content = self.content.get_untracked()?;
-        let SavedHome::Posts(posts) = &*content else {
+        let SavedHome::Posts(feed) = &*content else {
             return None;
         };
-        let id = &posts.get(index)?.post.id;
+        let id = &feed.posts.get(index)?.post.id;
+        let top = top.checked_add(home::height(app).round() as i32)?;
         if layout.len() > 2048 {
             return None;
         }
@@ -93,6 +119,27 @@ impl Preview {
         self.content.get().is_some()
     }
 
+    pub fn reveal_retry(self, height: u16) {
+        // Always prioritize the live Retry button, even when there's no
+        // room for a post below it or we only have a legacy screenshot.
+        if height as f32 + 160. > window().height.0 - safe_area().top.0 - safe_area().bottom.0
+            || matches!(
+                self.content.get_untracked().as_deref(),
+                Some(SavedHome::Image(_))
+            )
+        {
+            self.dismiss();
+        }
+    }
+
+    pub fn covers_controls(self, app: Browser) -> bool {
+        match self.content.get().as_deref() {
+            Some(SavedHome::Posts(_)) => home::live_height(app).is_none(),
+            Some(SavedHome::Image(_)) => true,
+            None => false,
+        }
+    }
+
     // No separate mode or navigation while Home refreshes. Offer actions
     // only if the page stalls or the connection fails.
     fn recovery(self, app: Browser) -> impl IntoElement {
@@ -100,6 +147,7 @@ impl Preview {
             let bar = view()
                 .bg(BACKGROUND)
                 .px_4()
+                .pr(px(88.))
                 .border_b(px(0.5))
                 .border_color(RULE);
             let actions = view().flex_row().items_center().justify_end().gap_3();
@@ -123,14 +171,13 @@ impl Preview {
                         ) {
                             self.dismiss();
                         }
-                        app.waiting.set(Some(0));
-                        app.load(url);
+                        app.reload(url);
                     })),
                 ),
                 _ => return None,
             };
             let title = text(title).text_color(SECONDARY);
-            Some(if window().width.0 < 32. + 290. * font_scale() {
+            Some(if window().width.0 < 104. + 245. * font_scale() {
                 bar.pt_2().child(title).child(actions)
             } else {
                 bar.flex_row()
@@ -142,7 +189,12 @@ impl Preview {
         })
     }
 
-    fn feed(self, app: Browser, posts: &[CachedRow]) -> View {
+    fn feed(self, app: Browser, feed: &SavedFeed, list: ElementRef) -> View {
+        let posts = &feed.posts;
+        let typography = feed
+            .typography
+            .map(|value| value.map(|n| f32::from(n) / font_scale()))
+            .unwrap_or([17., 22.]);
         let oldest = posts.iter().map(|row| row.saved).min().unwrap_or_else(now);
         let clock = signal(now());
         // Stop updating timestamps when the live feed replaces these posts.
@@ -161,7 +213,7 @@ impl Preview {
         let rows = view()
             .w_full()
             .children(posts.iter().enumerate().map(|(i, row)| {
-                post_row(app, row, clock).on_layout(move |bounds: &Bounds<Points>| {
+                post_row(app, row, clock, typography).on_layout(move |bounds: &Bounds<Points>| {
                     heights.with(|rows| rows[i].set(bounds.size.height.0));
                 })
             }))
@@ -181,9 +233,10 @@ impl Preview {
                         }))
                 },
             ))
-            .pb(move || safe_area().bottom);
-        view().flex_1().child(
+            .pb(px(88.));
+        view().flex_1().bg(BACKGROUND).child(
             scroll()
+                .element_ref(&list)
                 .test_id("saved-feed")
                 .flex_1()
                 .scrollbar(false)
@@ -211,8 +264,9 @@ impl Preview {
 
     fn expire(self, time: u64) {
         let current = self.content.get_untracked();
-        if let Some(SavedHome::Posts(posts)) = current.as_deref() {
-            let fresh = posts
+        if let Some(SavedHome::Posts(feed)) = current.as_deref() {
+            let fresh = feed
+                .posts
                 .iter()
                 .filter(|row| time.saturating_sub(row.saved) < MAX_AGE)
                 .cloned()
@@ -221,7 +275,10 @@ impl Preview {
                 self.dismiss();
             } else {
                 self.position.replace(None);
-                self.content.set(Some(Rc::new(SavedHome::Posts(fresh))));
+                self.content.set(Some(Rc::new(SavedHome::Posts(SavedFeed {
+                    posts: fresh,
+                    ..feed.clone()
+                }))));
             }
         }
     }
@@ -230,39 +287,24 @@ impl Preview {
         dynamic(move || {
             self.content.get().map(|saved| {
                 let body = match &*saved {
-                    SavedHome::Image(src) => view().flex_1().child(
-                        image(src.clone())
-                            .w_full()
-                            .h_full()
-                            .accessibility_elements_hidden(true),
-                    ),
-                    SavedHome::Posts(posts) => self.feed(app, posts),
+                    SavedHome::Image(src) => view()
+                        .flex_1()
+                        .bg(BACKGROUND)
+                        .child(self.recovery(app))
+                        .child(
+                            image(src.clone())
+                                .w_full()
+                                .h_full()
+                                .accessibility_elements_hidden(true),
+                        ),
+                    SavedHome::Posts(feed) => self.home(app, feed),
                 };
                 view()
                     .test_id("home-preview")
                     .absolute()
                     .inset_0()
-                    .bg(BACKGROUND)
-                    .child(self.recovery(app))
+                    .pointer_events(PointerEvents::BoxNone)
                     .child(body)
-                    .child(when(
-                        move || {
-                            matches!(app.screen.get(), Screen::Website(_))
-                                && app.waiting.get().is_some_and(|s| s >= 2)
-                        },
-                        || {
-                            view()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .h(px(2.))
-                                .bg(BLUE)
-                                .role(AccessibilityRole::Progressbar)
-                                .label("Loading X")
-                                .pointer_events(PointerEvents::None)
-                        },
-                    ))
             })
         })
     }
@@ -285,7 +327,7 @@ fn age(now: u64, timestamp: u64) -> String {
     }
 }
 
-fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
+fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f32; 2]) -> View {
     let post = &row.post;
     let handle = format!("@{}", post.handle);
     let name = if post.name.is_empty() {
@@ -293,6 +335,53 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
     } else {
         &post.name
     };
+    let open = post.clone();
+    let media = match post.media {
+        Some(Media::Video) => "Video. ",
+        Some(Media::Photo) => "Photo. ",
+        None => "",
+    };
+    let button = view()
+        .role(AccessibilityRole::Button)
+        .label(format!("{name}. {}. {media}Open post on X", post.text))
+        .on_press(move |_: &PressEvent| app.open_cached(&open))
+        .active(|style| style.bg(SURFACE));
+    if let Some(card) = &row.card {
+        let height = card.video.map_or(card.height, |[_, y, _, h]| {
+            card.height.max(y.saturating_add(h))
+        });
+        let still = card
+            .video
+            .zip(row.photo.clone())
+            .map(|([x, y, w, h], frame)| {
+                view()
+                    .absolute()
+                    .left(px(x.into()))
+                    .top(px(y.into()))
+                    .w(px(w.into()))
+                    .h(px(h.into()))
+                    .rounded(px(14.))
+                    .overflow_hidden()
+                    .child(image(frame).w_full().h_full().object_fit(ResizeMode::Cover))
+            });
+        return button
+            .w_full()
+            .h(px(
+                f32::from(height) + if height > card.height { 12. } else { 0. }
+            ))
+            .flex_shrink_0()
+            .child(
+                image(card.image.clone())
+                    .w_full()
+                    .h(px(card.height.into()))
+                    .object_fit(ResizeMode::Cover),
+            )
+            .child(still)
+            .child(
+                (height > card.height)
+                    .then(|| view().absolute().w_full().bottom_0().h(px(0.5)).bg(RULE)),
+            );
+    }
     let author = if name == &handle {
         String::new()
     } else {
@@ -340,14 +429,14 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
             .child(
                 text(name.clone())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(16.))
+                    .text_size(px(size))
                     .text_color(INK)
                     .number_of_lines(1)
                     .flex_shrink_1(),
             )
             .child(
                 text(metadata)
-                    .text_size(px(15.))
+                    .text_size(px(size - 1.))
                     .text_color(SECONDARY)
                     .number_of_lines(1)
                     .flex_shrink_1(),
@@ -357,8 +446,8 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
         content = content.child(
             text(post.text.clone())
                 .text_color(INK)
-                .text_size(px(16.))
-                .line_height(px(21.))
+                .text_size(px(size))
+                .line_height(px(line))
                 .mt(px(3.)),
         );
     }
@@ -374,7 +463,18 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
                         .w_full()
                         .max_h(px(396.))
                         .object_fit(ResizeMode::Contain),
-                ),
+                )
+                .child((post.media == Some(Media::Video)).then(|| {
+                    view()
+                        .absolute()
+                        .left(px(8.))
+                        .bottom(px(8.))
+                        .rounded(px(4.))
+                        .bg(rgba(0x000000b0))
+                        .px_2()
+                        .py_1()
+                        .child(text("Video").text_color(rgb(0xffffff)).text_size(px(12.)))
+                })),
         );
     } else if let Some(media) = &post.media {
         let title = match media {
@@ -383,12 +483,7 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>) -> View {
         };
         content = content.child(text(title).text_color(SECONDARY).text_size(px(14.)).mt_2());
     }
-    let open = post.clone();
-    view()
-        .role(AccessibilityRole::Button)
-        .label(format!("{name}. {}. Open post on X", post.text))
-        .on_press(move |_: &PressEvent| app.open_cached(&open))
-        .active(|style| style.bg(SURFACE))
+    button
         .flex_row()
         .gap(px(8.))
         .pl(px(8.))

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+<title>Xen scrolling pages</title>
+<style>
+  :root {color-scheme:light dark; --x-bg-primary:Canvas; --x-fg-primary:CanvasText; font:16px/1.4 system-ui}
+  * {box-sizing:border-box}
+  body {margin:0}
+  header, [data-testid=TopNavBar] {height:58px}
+  #fixed {position:fixed; inset:0 0 auto; z-index:5; pointer-events:none}
+  [data-testid=TopNavBar] {
+    position:relative; display:flex; align-items:center; gap:18px; padding:0 8px;
+    transform:translateY(-58px); pointer-events:auto; background:Canvas
+  }
+  h2 {margin:0;font-size:20px}
+  button, a {display:grid;place-items:center;min-height:40px;min-width:40px;color:inherit;border:0;background:none;font:inherit}
+  #bottom {position:fixed;inset:auto 0 0;height:56px;z-index:5}
+  #bottom nav {display:flex;height:56px;align-items:center;justify-content:space-between}
+  #compose {position:fixed;bottom:72px;right:16px;background:#1d9bf0;width:56px;height:56px}
+  #banner {display:block;width:100%;aspect-ratio:2.5;background:linear-gradient(70deg,#743e82,#b07241)}
+  #identity {height:280px;padding:24px}
+  #selector {position:sticky;top:0;transform:translateY(-2px);height:48px;background:Canvas}
+  #selector [role=tablist] {display:flex;justify-content:space-around}
+  article {padding:20px;min-height:240px;border-bottom:1px solid #8886}
+  #result {position:fixed;left:16px;top:45%;background:#186494;color:white;pointer-events:none;z-index:100}
+</style>
+<link rel="stylesheet" href="../src/site/navigation.css">
+<header></header>
+<main><div data-testid="primaryColumn"></div></main>
+<div id="fixed"><div data-testid="TopNavBar"><button data-testid="app-bar-back">←</button><h2>Post</h2></div></div>
+<div id="bottom"><nav><a href="/home">Home</a><a href="/explore">Search</a><a href="/notifications">Alerts</a></nav></div>
+<button id="compose" data-compose-fab="true"><svg width="24" height="24"></svg></button>
+<div id="result"></div>
+<script src="../src/site/navigation.js"></script>
+<script>
+(async () => {
+  const $ = selector => document.querySelector(selector);
+  const root = document.documentElement;
+  const result = $("#result");
+  const bar = $("[data-testid=TopNavBar]");
+  const back = $("[data-testid=app-bar-back]");
+  const target = $("[data-testid=primaryColumn]");
+  const bottom = () => innerHeight - Number(root.dataset.gestureInset || 0);
+  const status = Number(root.dataset.statusInset || 68);
+  const standalone = typeof fitMobileNavigation === "function";
+  const go = url => history.replaceState({}, "", url);
+  const rect = node => node.getBoundingClientRect();
+  const tapped = node => {
+    const r = rect(node);
+    return node.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+  };
+  const near = (a, b) => Math.abs(a-b) <= 1.2;
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  let checks = 0;
+  async function wait(condition = () => true) {
+    await frame();
+    await frame();
+    for (let i = 0; i < 65 && !condition(); ++i) await frame();
+    await frame();
+  }
+  async function check(test, message) {
+    await wait(test);
+    if (!test()) throw Error(message + " at scroll " + Math.round(scrollY) +
+      ", header " + Math.round(rect(bar).top) + ", first row " + Math.round(rect(target).top));
+    checks++;
+  }
+  const post = "/example/status/42";
+  try {
+    go(post);
+    if (standalone) fitMobileNavigation("");
+    await wait(() => window[Symbol.for("dev.kosumi.xen.navigation")]);
+    const fit = window[Symbol.for("dev.kosumi.xen.navigation")];
+    if (innerWidth >= 512) {
+      await check(() => near(rect(bar).top, -58), "wide layout changed");
+    } else {
+      if (standalone) fit.setInsets(0, false, status);
+      await check(() => near(rect($("#bottom a")).bottom, bottom()), "gesture gap while loading");
+      target.innerHTML = '<article data-testid="tweet"><a href="'+post+'"><time>Now</time></a>Original post<button data-testid="reply">Reply</button></article>' +
+        '<article>A reply<a href="/other/status/52"><time>Now</time></a><button data-testid="reply">Reply to this comment</button></article>'.repeat(15);
+      let replies = 0;
+      const primary = target.querySelector("[data-testid=reply]");
+      primary.onclick = () => ++replies;
+      const dock = () => Array.from(document.querySelectorAll("body > button")).find(b => b.textContent === "Post your reply");
+      const dockAt = gap => dock() && tapped(dock()) && near(rect(dock()).bottom, bottom() - gap);
+      await check(() => near(rect(bar).top, status) && tapped(back), "back should clear the clock");
+      await check(() => near(rect(target).top, rect(bar).bottom), "post should begin after the title");
+      await check(() => dockAt(64) && !tapped($("#compose")), "reply should sit above visible tabs");
+      dock().click();
+      await check(() => replies === 1, "reply opened the wrong thread");
+      const height = rect(bar).bottom;
+      scrollTo(0, 36);
+      await check(() => near(rect(bar).bottom, height-36), "the title should move with the post");
+      scrollTo(0, 360);
+      await check(() => rect(bar).bottom <= 1 && near(rect(target).top, height-360), "post should run under status icons");
+      await check(() => !tapped($("#bottom a")), "hidden tabs are still active");
+      await check(() => dockAt(8), "reply should follow the tabs and clear the gesture area");
+      scrollTo(0, 337);
+      await check(() => near(rect(bar).bottom, 23), "a short reversal should reveal exactly that much title");
+      scrollTo(0, 125);
+      await check(() => near(rect(bar).top, status) && tapped(back) && tapped($("#bottom a")), "controls should return on reverse");
+      await check(() => dockAt(64), "reply did not rise with the tabs");
+      const menu = document.createElement("div");
+      menu.setAttribute("role", "menu");
+      menu.style.cssText = "position:fixed;inset:0 0 auto;height:80px;background:Canvas;z-index:10";
+      document.body.append(menu);
+      await check(() => near(rect(bar).top, 0) && !dock(), "a sheet must cover all thread controls");
+      menu.remove();
+      await wait();
+      if (standalone) fit.setInsets(0, false, status);
+      scrollTo(0, 0);
+      await check(() => near(rect(bar).top, status), "post header should recover after a sheet");
+      primary.remove();
+      await check(() => !dock() && tapped($("#compose")), "reply must never target a comment after the post leaves");
+      target.firstElementChild.append(primary);
+      await check(() => dockAt(64), "the open post's action should be restored");
+      go(post+"/photo/1");
+      await check(() => near(rect(bar).top, -58) && !dock(), "post alignment leaked into photo viewer");
+
+      // On the profile, the title stays on screen as the banner moves
+      // away. The user's tabs pin below the title, even after a reversal.
+      go("/example");
+      bar.querySelector("h2").textContent = "Example";
+      target.insertAdjacentHTML("afterbegin",
+        '<a id="banner" href="/example/header_photo"></a>' +
+        '<div id="identity"><a href="/example/photo">Picture</a><div data-testid="UserName">Example</div></div>' +
+        '<div id="selector"><nav><div role="tablist"><button role="tab">Posts</button><button role="tab">Media</button></div></nav></div>');
+      await wait();
+      if (standalone) fit.setInsets(0, false, status);
+      await check(() => near(rect($("#banner")).top, 0) && tapped(back) && rect(back).top >= status,
+        "the banner should start behind the clock while Back remains tappable");
+      scrollTo(0, 620);
+      const pinned = () => near(rect(bar).top, status) && near(rect($("#selector")).top, rect(bar).bottom) &&
+        tapped(back) && tapped($("#selector button"));
+      await check(pinned, "the profile tabs should pin under the title");
+      scrollTo(0, 575);
+      await check(pinned, "the profile title and tabs should stay pinned on a short reversal");
+      scrollTo(0, 0);
+      await check(() => near(rect($("#banner")).top, 0) && rect($("#selector")).top > status+170, "the banner should expand again");
+      go("/explore");
+      await check(() => near(rect(bar).top, -58) && near(rect($("#banner")).top, 58),
+        "leaving a profile should restore ordinary header spacing");
+    }
+    result.textContent = "PASS · "+checks+" scrolling page checks";
+    console.log(result.textContent);
+  } catch (e) {
+    result.textContent = "FAIL · "+checks+" · "+e.message;
+    console.error(result.textContent);
+  }
+})();
+</script>
+</html>

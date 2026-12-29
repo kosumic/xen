@@ -10,6 +10,10 @@ function fitMobileNavigation(css) {
   const outside = 'aside,' + excluded;
   const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
   const timelines = '[role="tablist"],[data-pinned-timeline]';
+  const back = '[data-testid="app-bar-back"]';
+  const postPath = /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{0,19}\/?$/i;
+  const profilePath = /^\/([a-z0-9_]{1,15})(?:\/(?:with_replies|highlights|media|articles))?\/?$/i;
+  const profileParts = 'a[href$="/header_photo"],[data-testid="UserName"],img[src*="/profile_banners/"]';
   const header = pageHeader + ',' + timelines;
   const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
   const panels = menus + ',dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[data-testid="sheetDialog"]';
@@ -22,9 +26,11 @@ function fitMobileNavigation(css) {
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
-  let nav, fab, path, style, pending = false, typing = false;
+  let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
   let masthead, layer, events, panel, inset = 0, travel = 0, collapse = 0;
+  let reply, replyTarget;
+  let profile;
   const marks = [];
 
   function mark(node, name) {
@@ -101,7 +107,7 @@ function fitMobileNavigation(css) {
   // The header tracks the feed pixel for pixel, even on a short reversal.
   // Cache its travel so scrolling only changes a transform on the header.
   function moveHeader(distance) {
-    collapse = Math.max(0, Math.min(travel, distance));
+    collapse = route === "profile" ? 0 : Math.max(0, Math.min(travel, distance));
     layer?.style.setProperty("--xen-collapse", collapse + "px");
   }
 
@@ -109,9 +115,14 @@ function fitMobileNavigation(css) {
     if (!masthead) return;
     const hidden = travel && collapse === travel;
     travel = inset + masthead.getBoundingClientRect().height + (events?.getBoundingClientRect().height || 0);
+    if (profile) measureProfile();
     moveHeader(hidden ? travel : collapse);
   }
-  const headerSize = new ResizeObserver(measureHeader);
+  const headerSize = new ResizeObserver(() => {
+    const previous = travel;
+    measureHeader();
+    if (masthead && route === "home" && travel !== previous) reportTabs();
+  });
 
   function setTop(top) {
     if (inset === top) return;
@@ -131,11 +142,93 @@ function fitMobileNavigation(css) {
       rect.right > 0 && rect.left < innerWidth && getComputedStyle(node).visibility === "visible";
   }
 
+  // A profile keeps the original banner and tab strip in the document.
+  // Only its title stays in the fixed layer while the posts move under it.
+  function profilePartsForPage() {
+    const handle = profilePath.exec(path)?.[1];
+    if (!handle || /^(?:home|explore|search|notifications|i)$/i.test(handle)) return;
+    const main = document.querySelector(primary);
+    if (!main) return;
+    const part = selector => Array.from(main.querySelectorAll(selector)).find(node => !node.closest(
+      'article,aside,dialog,[role="dialog"],[role="menu"],[inert],[aria-hidden="true"]'));
+    // The old profile DOM can linger through a history change.
+    const cover = part('a[href="/' + handle + '/header_photo" i]');
+    if (!cover && !part('a[href="/' + handle + '/photo" i]')) return;
+    const banner = cover || part('img[src*="/profile_banners/"]');
+    const name = part('[data-testid="UserName"]');
+    let tabs = part('[role="tablist"]');
+    if (!tabs || (!banner && !name)) return;
+    // Use X's sticky ancestor, keeping its horizontal scroller intact.
+    for (let node = tabs; node && node !== main; node = node.parentElement) {
+      if (getComputedStyle(node).position === "sticky") {
+        tabs = node;
+        break;
+      }
+    }
+    return {banner, name, tabs};
+  }
+
+  function fitProfile(parts) {
+    const next = masthead && !panel && parts;
+    if (profile && next && profile.bar === masthead && profile.tabs === next.tabs &&
+        profile.banner === next.banner && profile.name === next.name && profile.title?.isConnected) return;
+    const root = document.documentElement;
+    if (profile) {
+      profile.tabs.removeAttribute("data-xen-profile-tabs");
+      profile.tabs.style.removeProperty("--xen-pin");
+      profile.space?.removeAttribute("data-xen-profile-space");
+      profile.title?.removeAttribute("data-xen-title");
+      for (const key of ["--xen-cover", "--xen-tint", "--xen-title"]) {
+        profile.bar.style.removeProperty(key);
+      }
+      headerSize.disconnect();
+      if (masthead) headerSize.observe(masthead);
+      if (events) headerSize.observe(events);
+      profile = undefined;
+    }
+    root.toggleAttribute("data-xen-profile", !!next);
+    root.toggleAttribute("data-xen-banner", !!next?.banner);
+    if (!next) return;
+    const title = masthead.querySelector('h2,[role="heading"]');
+    const space = next.banner && Array.from(document.querySelectorAll('header,[role="banner"]')).find(node =>
+      !node.contains(masthead) && !node.closest(outside) && !node.querySelector(actions) &&
+      node.getBoundingClientRect().height <= 100 && getComputedStyle(node).position !== "fixed");
+    profile = {...next, bar: masthead, title, space};
+    next.tabs.setAttribute("data-xen-profile-tabs", "");
+    title?.setAttribute("data-xen-title", "");
+    space?.setAttribute("data-xen-profile-space", "");
+    if (next.banner) headerSize.observe(next.banner);
+    measureHeader();
+  }
+
+  function measureProfile() {
+    const {banner, name, bar, tabs} = profile;
+    tabs.style.setProperty("--xen-pin", travel + "px");
+    const y = Math.max(0, scrollY);
+    profile.coverDistance = (banner?.getBoundingClientRect().bottom || 0) + y - travel;
+    profile.titleDistance = name ? name.getBoundingClientRect().top + y - travel : profile.coverDistance;
+    const picture = banner?.matches("img") ? banner : banner?.querySelector("img");
+    const src = picture?.currentSrc;
+    if (src?.startsWith("https://pbs.twimg.com/profile_banners/")) {
+      bar.style.setProperty("--xen-cover", "url(" + JSON.stringify(src) + ")");
+    }
+    moveProfile(y);
+  }
+
+  function moveProfile(y) {
+    const {banner, bar, coverDistance, titleDistance} = profile;
+    const progress = distance => banner ? Math.min(1, Math.max(0, y / Math.max(1, distance))) : 1;
+    bar.style.setProperty("--xen-tint", progress(coverDistance));
+    bar.style.setProperty("--xen-title", progress(titleDistance));
+  }
+
   function fitHeader(bar) {
     let next, host, row;
-    if (document.documentElement.hasAttribute("data-xen-home")) {
+    if (route) {
       for (const node of document.querySelectorAll(pageHeader)) {
-        if (node.closest(outside) || node.contains(bar) || !node.querySelector(timelines)) continue;
+        if (node.closest(outside) || node.contains(bar)) continue;
+        if (route === "home" ? !node.querySelector(timelines) :
+            !node.querySelector(back) || node.querySelector(timelines)) continue;
         if (getComputedStyle(node).position === "fixed") {
           host = node;
         } else {
@@ -146,7 +239,7 @@ function fitMobileNavigation(css) {
               getComputedStyle(parent).position !== "fixed") continue;
           host = parent;
           const sibling = node.nextElementSibling;
-          if (sibling?.querySelector(navigation) && getComputedStyle(sibling).position === "absolute") row = sibling;
+          if (route === "home" && sibling?.querySelector(navigation) && getComputedStyle(sibling).position === "absolute") row = sibling;
         }
         next = node;
         break;
@@ -179,7 +272,52 @@ function fitMobileNavigation(css) {
 
   // A hidden strip still owns the inset. No scroll events cross the bridge.
   function reportTabs() {
-    window.nsh?.postMessage(!nav ? "xen:no-tabs" : masthead && !panel ? "xen:home-tabs" : "xen:tabs");
+    let message = nav ? "xen:tabs" : "xen:no-tabs";
+    if (nav && masthead && !panel) {
+      const height = Math.round(travel - inset);
+      message = route !== "home" ? "xen:detail-tabs" :
+        height > 0 ? "xen:home-tabs:" + height : "xen:home-tabs";
+    }
+    window.nsh?.postMessage(message);
+  }
+
+  // The mobile site can provide just a compose shortcut on a thread.
+  // Only offer a reply if we can identify the open post's own action.
+  // X still opens the editor and decides whether a reply is allowed.
+  function postReply() {
+    if (route !== "post" || !masthead || panel || path !== location.pathname) return;
+    const id = /\/status\/(\d+)/i.exec(path)?.[1];
+    if (!id) return;
+    const ownPost = link => link?.match(/^\/[a-z0-9_]{1,15}\/status\/(\d+)\/?(?:[?#].*)?$/i)?.[1] === id;
+    for (const action of document.querySelectorAll('article [data-testid="reply"]')) {
+      const card = action.closest("article");
+      if (!card.closest(primary) || card.parentElement.closest(outside) ||
+          action.closest('article article,[data-slot="embedded-tweet-frame"],[inert],[aria-hidden="true"],[aria-disabled="true"],[disabled]')) continue;
+      if (ownPost(card.parentElement.getAttribute("data-href")) ||
+          Array.from(card.querySelectorAll('a[href*="/status/"] time')).some(time =>
+            time.closest("article") === card && !time.closest('[data-slot="embedded-tweet-frame"],div[role="link"]') &&
+            ownPost(time.closest("a").getAttribute("href")))) return action;
+    }
+  }
+
+  function fitReply() {
+    const target = postReply();
+    if (target === replyTarget && (!reply || reply.isConnected)) return;
+    reply?.remove();
+    replyTarget = target;
+    document.documentElement.toggleAttribute("data-xen-thread", !!target);
+    if (!target) {
+      reply = null;
+      return;
+    }
+    reply = document.createElement("button");
+    reply.type = "button";
+    reply.setAttribute("data-xen-reply", "");
+    reply.textContent = "Post your reply";
+    reply.addEventListener("click", () => {
+      if (!typing && target.isConnected && target === postReply()) target.click();
+    });
+    document.body.append(reply);
   }
 
   // Some phone layouts end an independently scrolling timeline above the
@@ -244,14 +382,19 @@ function fitMobileNavigation(css) {
     const active = phone.matches && !blocked.test(path) && !document.fullscreenElement;
     const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
     const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
-    root.toggleAttribute("data-xen-home", !!bar && /^\/home\/?$/.test(path));
+    const parts = bar && !/^\/home\/?$/.test(path) && profilePartsForPage();
+    route = !bar ? null : /^\/home\/?$/.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
+    root.toggleAttribute("data-xen-home", route === "home");
+    root.toggleAttribute("data-xen-post", route === "post");
     const headerChanged = fitHeader(bar);
+    fitProfile(parts);
+    fitReply();
     fitFeed();
     if (nav === bar && fab === button && marks.every(([node, name, parent]) => node.isConnected &&
         node.parentElement === parent && (name !== "data-xen-wrap" || controlsOnly(node)))) {
       if (nav && !style.isConnected) document.head.append(style);
       if (changed) show();
-      if (headerChanged) reportTabs();
+      if (changed || headerChanged) reportTabs();
       return;
     }
     // Reading layout with the controls briefly unstyled would replay the
@@ -306,7 +449,8 @@ function fitMobileNavigation(css) {
       lastY = anchor = 0;
     }
     const y = Math.max(0, target === document ? scrollY : target.scrollTop);
-    if (masthead && !panel) moveHeader(y ? collapse + y - lastY : 0);
+    if (profile) moveProfile(y);
+    else if (masthead && !panel) moveHeader(y ? collapse + y - lastY : 0);
     lastY = y;
     if (y > 8 && Math.abs(y - anchor) < 12) return;
     const state = y <= 8 || y < anchor ? "shown" : "hidden";
@@ -316,6 +460,17 @@ function fitMobileNavigation(css) {
   }
 
   window[key] = {
+    // A tap before Home hydrated can open a timeline or the drawer.
+    // Use only X's own controls in this document, never a saved URL.
+    activateHome(index) {
+      if (!masthead?.isConnected || route !== "home" || panel || typing ||
+          location.pathname !== path || document.hidden || document.fullscreenElement) return;
+      const target = index === 0 ?
+        masthead.querySelector('[data-testid="SideNav_AccountSwitcher_Button"],[data-testid="AppTabBar_Profile_Link"]') ||
+          masthead.querySelector('img[src*="/profile_images/"]')?.closest('button,[role="button"]') :
+        masthead.querySelectorAll('[role="tablist"] [role="tab"],[data-pinned-timeline]')[index - 1];
+      if (target && !target.closest('form,article,[inert],[aria-hidden="true"],[aria-disabled="true"]')) target.click();
+    },
     // Some drawers push /home over /home. Return to that specific entry
     // only while the corresponding menu is visible in this document.
     closeHomeMenu() {
@@ -354,10 +509,17 @@ function fitMobileNavigation(css) {
     }
   };
   document.addEventListener("scroll", scroll, {capture: true, passive: true});
+  document.addEventListener("click", event => {
+    if (route === "home" && masthead?.contains(event.target) &&
+        event.target.closest?.('[role="tab"],[data-pinned-timeline]')) window.nsh?.postMessage("xen:home-selection");
+  }, true);
   document.addEventListener("focusin", e => {
     if (nav?.contains(e.target)) show();
   });
   window.addEventListener("resize", revealEditor);
+  document.addEventListener("load", e => {
+    if (profile?.banner?.contains(e.target)) measureProfile();
+  }, true);
   for (const event of ["resize", "pageshow", "popstate", "fullscreenchange"]) {
     window.addEventListener(event, schedule);
   }
@@ -368,14 +530,21 @@ function fitMobileNavigation(css) {
     if (pending || !phone.matches) return;
     if (path !== location.pathname || (nav && !nav.isConnected) || (fab && !fab.isConnected) ||
         (feed && !feed.isConnected) || (masthead && !masthead.isConnected) ||
-        (events && !events.isConnected) || (panel && !panel.isConnected)) return schedule();
+        (events && !events.isConnected) || (panel && !panel.isConnected) ||
+        (replyTarget && !replyTarget.isConnected) ||
+        (profile && (!profile.tabs.isConnected || (profile.banner && !profile.banner.isConnected)))) return schedule();
     if (blocked.test(path)) return;
-    const homePage = document.documentElement?.hasAttribute("data-xen-home");
     for (const change of changes) {
+      if (route === "post" && !replyTarget) {
+        const watch = 'article,[data-testid="reply"],a[href*="/status/"] time';
+        for (const node of change.addedNodes) {
+          if (node.nodeType === 1 && (node.matches(watch) || node.querySelector(watch))) return schedule();
+        }
+      }
       if (nav && (nav.contains(change.target) || change.target.closest?.("[data-xen-wrap]"))) return schedule();
-      if (homePage && !change.target.closest?.("article")) {
+      if ((route || (nav && profilePath.test(path))) && !change.target.closest?.("article")) {
         if (layer?.contains(change.target)) return schedule();
-        const watch = header + "," + panels;
+        const watch = header + "," + panels + "," + back + "," + profileParts;
         for (const added of change.addedNodes) {
           if (added.nodeType === 1 && (added.matches(watch) || added.querySelector(watch))) return schedule();
         }

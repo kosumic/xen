@@ -62,14 +62,84 @@ function watchReplyBlocks() {
   const enabled = node => !node.closest('[disabled],[aria-disabled="true"]') && visible(node);
   const label = node => node.textContent.replace(/[\u200e\u200f\u2066-\u2069]/g, "").trim().toLowerCase();
 
-  function manual(handle) {
-    notice?.remove();
-    const message = notice = document.createElement("div");
+  // X removes the reply before the server answers. Only its subsequent
+  // success alert supplies an Unblock button tied to the actual account.
+  const toast = '[data-testid="toast"][role="alert"]';
+  function feedback(source) {
+    if (!source.isConnected || !source.matches(toast) ||
+        source.closest(excluded + ',[hidden],[inert],[aria-hidden="true"]')) return;
+    const text = label(source);
+    const controls = source.querySelectorAll('button,[role="button"],a');
+    if (text === "successfully unblocked." && !controls.length) return {text: "Account unblocked"};
+    if (!/^successfully blocked\.\s*unblock$/.test(text)) return;
+    const [action] = controls;
+    // X can hide the nested control from screen readers while announcing
+    // the parent alert. The floating banner supplies its accessible label.
+    if (controls.length === 1 && action.matches("button") && label(action) === "unblock" &&
+        !action.closest('[disabled],[aria-disabled="true"],[inert],[hidden]') &&
+        action.getClientRects().length) return {text: "Account blocked", action};
+  }
+
+  // X's alert doesn't name the account. Leave overlapping results with X
+  // until a single action can be identified again.
+  function activeFeedback() {
+    let match;
+    for (const source of document.querySelectorAll(toast)) {
+      if (source !== notice?.source && !visible(source)) continue;
+      const result = feedback(source);
+      if (!result) continue;
+      if (match) return;
+      match = {source, ...result};
+    }
+    return match;
+  }
+
+  function dismiss() {
+    if (!notice) return;
+    clearTimeout(notice.timer);
+    notice.source?.removeAttribute("data-xen-block-source");
+    notice.message.remove();
+    notice = null;
+  }
+
+  function banner(text, source, action) {
+    dismiss();
+    const message = document.createElement("div");
     message.setAttribute("data-xen-block-notice", "");
     message.setAttribute("role", "status");
-    message.textContent = "Couldn’t verify Block for @" + handle + ". Check X’s menu.";
+    const description = document.createElement("span");
+    description.textContent = text;
+    message.append(description);
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Undo";
+      button.addEventListener("click", event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.isTrusted || notice?.message !== message || document.hidden || location.pathname !== path ||
+            pending || Array.from(document.querySelectorAll(panels)).some(visible)) return;
+        if (activeFeedback()?.action !== action) return dismiss();
+        button.disabled = true;
+        button.textContent = "Undoing…";
+        action.click();
+      });
+      message.append(button);
+    }
+    source?.setAttribute("data-xen-block-source", "");
     document.body.append(message);
-    setTimeout(() => message.remove(), 3500);
+    // Let X own the lifetime of the action, including accessibility timeouts.
+    notice = {message, text, source, action, timer: source ? null : setTimeout(dismiss, 3000)};
+  }
+
+  function syncFeedback() {
+    const next = !document.hidden && path === location.pathname && activeFeedback();
+    if (!next) {
+      if (notice?.source) dismiss();
+      return;
+    }
+    if (next.source === notice?.source && next.text === notice.text && next.action === notice.action) return;
+    banner(next.text, next.source, next.action);
   }
 
   function block(card, target) {
@@ -92,7 +162,7 @@ function watchReplyBlocks() {
     }
     function fallback() {
       cancel();
-      manual(handle);
+      banner("Couldn’t verify Block for @" + handle + ". Check X’s menu.");
     }
     function advance() {
       if (document.hidden || location.pathname !== path || !more.isConnected) return cancel();
@@ -127,7 +197,7 @@ function watchReplyBlocks() {
       action.click();
     }
 
-    notice?.remove();
+    if (!notice?.source) dismiss();
     pending = cancel;
     for (const event of ["pointerdown", "keydown", "popstate", "pagehide", "visibilitychange"]) {
       window.addEventListener(event, cancel, {capture: true, signal: controller.signal});
@@ -163,11 +233,20 @@ function watchReplyBlocks() {
   }
 
   const watch = 'article,time,h2,[role="heading"],[data-testid="reply"],a[href],[data-href],' + caret;
-  const relevant = node => node.nodeType === 1 && (node.matches(watch) || node.querySelector(watch));
+  const contains = (node, selector) => node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector));
+  const relevant = node => contains(node, watch);
+  const hasAlert = node => contains(node, toast);
+  const changedAlert = change => {
+    const node = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+    return node === notice?.source || node?.closest(toast) ||
+      Array.from(change.addedNodes).some(hasAlert) || Array.from(change.removedNodes).some(hasAlert);
+  };
   const observer = new MutationObserver(changes => {
+    if ((notice?.source && !notice.source.isConnected) || changes.some(changedAlert)) syncFeedback();
     if (frame) return;
     for (const change of changes) {
-      if (change.type === "attributes" || Array.from(change.addedNodes).some(relevant) ||
+      if ((change.type === "attributes" && !["role", "aria-hidden", "hidden"].includes(change.attributeName)) ||
+          Array.from(change.addedNodes).some(relevant) ||
           Array.from(change.removedNodes).some(relevant)) {
         frame = requestAnimationFrame(refresh);
         return;
@@ -177,13 +256,13 @@ function watchReplyBlocks() {
   return next => {
     if (path === next) return;
     pending?.();
-    notice?.remove();
+    dismiss();
     observer.disconnect();
     cancelAnimationFrame(frame);
     path = next;
     conversation = null;
     refresh();
-    if (path) observer.observe(document, {subtree: true, childList: true,
-      attributeFilter: ["href", "data-href", "data-testid", "disabled", "aria-disabled"]});
+    if (path) observer.observe(document, {subtree: true, childList: true, characterData: true,
+      attributeFilter: ["href", "data-href", "data-testid", "disabled", "aria-disabled", "role", "aria-hidden", "hidden"]});
   };
 }

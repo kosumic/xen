@@ -23,6 +23,18 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Block feedback and Undo in Xen 0.6.25
+
+During a user-initiated block on the Pixel, Xen submitted X’s confirmation 56 ms after the tap. The reply had disappeared at 80 ms. X’s **Successfully blocked.** alert first appeared at 522 ms and disappeared at 6,531 ms. Its original position was near the bottom of the page, between 897 and 952 CSS pixels from the top.
+
+[Xen](../src/site/block.js) waits for X’s success alert with a single **Unblock** button. The alert doesn’t name the account, so the floating banner says **Account blocked**. **Undo** activates the button on that same alert. X controls how long it remains available. When X replaces or removes the alert, Xen drops the old action. If two block alerts overlap, Xen leaves both in their original positions until only one remains.
+
+The [local reply fixture](../tests/block.html) passed 69 checks in Android WebView at 100% and 130% font scale. The tests covered a delayed success alert, a single tap on Undo, overlapping alerts, disabled controls and leaving the thread. The live test measured the block response only. The Undo test used a simulated account.
+
+### Fresh Home launch measurements
+
+In three cold starts on the signed-in Pixel with the 0.6.24 startup code, Xen created the WebView within 169 ms. All nine eligible startup script requests hit the local cache. Live posts appeared after 5.21, 4.35 and 3.57 seconds from process start. X loaded 121 to 123 scripts per run. Of those, 16, 4 and 3 respectively took over 900 ms, with overlapping requests. These runs did not reproduce the longer delay or isolate a single cause. Version 0.6.25 keeps the existing startup cache policy.
+
 ## Blocking a reply author in Xen 0.6.24
 
 Xen adds a red circle-slash icon beside the reply’s overflow menu. Its screen reader label names the account. A tap runs [X’s block flow](https://help.x.com/en/using-x/blocking-and-unblocking-accounts). The [shortcut](../src/site/block.js) checks both the menu item and confirmation heading against the author in the reply’s permalink.

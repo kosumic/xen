@@ -341,20 +341,58 @@ button[data-xen-block]::after {
 button[data-xen-block]:active {
   background: color-mix(in srgb, currentColor 15%, transparent);
 }
+[data-xen-block-source] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 [data-xen-block-notice] {
   position: fixed;
-  bottom: calc(var(--xen-inset, 0px) + 132px);
+  top: calc(max(var(--xen-top, 0px), env(safe-area-inset-top, 0px)) + 10px);
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
   width: max-content;
-  max-width: 80%;
+  max-width: calc(100% - 28px);
+  min-height: 48px;
   z-index: 10001;
-  padding: 10px 14px;
+  padding: 2px 16px;
   border-radius: 16px;
   color: var(--xen-surface, Canvas);
   background: var(--xen-ink, CanvasText);
+  box-shadow: 0 3px 16px #0003;
   font: 500 14px/1.35 system-ui;
+  overflow-wrap: anywhere;
   pointer-events: none;
+}
+[data-xen-block-notice] button {
+  flex: none;
+  min-height: 44px;
+  min-width: 56px;
+  margin-inline: 8px -10px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 750;
+  pointer-events: auto;
+  cursor: pointer;
+}
+[data-xen-block-notice] span:has(+ button) {
+  padding-inline-end: 14px;
+  border-inline-end: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+[data-xen-block-notice] button:active {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-xen-block-notice] { animation: xen-block-in 140ms ease-out }
+  @keyframes xen-block-in {
+    from { opacity: 0; transform: translate(-50%, -6px) }
+  }
 }
 [data-xen-plus] svg { opacity: 0 !important; pointer-events: none !important }
 [data-xen-plus]::after {

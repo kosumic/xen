@@ -200,6 +200,20 @@
     clip.pause();
     await wait(300);
     check(clip.paused, "restarted playback long after scrolling stopped");
+    // The inbox shares the timeline's bottom tabs but owns media playback.
+    if (/^https?:$/.test(location.protocol)) {
+      const original = location.href;
+      try {
+        for (const path of ["/i/chat", "/messages"]) {
+          history.replaceState({}, "", path);
+          await clip.play();
+          await swipe();
+          check(clip.paused, "swiping in the inbox restarted a clip on " + path);
+        }
+      } finally {
+        history.replaceState({}, "", original);
+      }
+    }
     result.textContent = "PASS · " + count + " playback checks";
     result.style.background = "#006841";
   } catch (error) {

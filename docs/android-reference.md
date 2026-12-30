@@ -23,6 +23,12 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Chat tabs and the profile drawer in Xen 0.6.20
+
+On the 960 × 2142 Pixel 9 Pro, the bottom tab targets ran from y = 1962 to 2088 on Home and from y = 1899 to 2034 in Chat. The inbox now uses the same 56 dp row and 24 dp icons as Home. Both screens measured y = 1962 to 2088 after the update. Individual conversations and message editors keep X’s own layout.
+
+The profile drawer can start offscreen and slide into view without a route change. Xen now watches its visibility so Android can reserve the status bar as the drawer opens. On the Pixel, the avatar moved from y = 38 to 191, leaving 38 px below the status bar. Closing the drawer restored the full-height Home feed. The [navigation checks](../tests/navigation.html) also cover a drawer fading out and returning without being removed.
+
 ## Empty live events on Home in Xen 0.6.19
 
 The dark band under the timeline selector in the Pixel screenshot was about 140 pixels tall. A 62 dp event row at the same display density reproduced it in Android WebView. When X hid the event but kept its container, Xen still blurred the first post and the container intercepted taps.

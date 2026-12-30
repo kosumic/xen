@@ -12,6 +12,7 @@ function keepInlineVideoPlaying() {
   let active = false, swipe, timeout, settled;
 
   function feed() {
+    if (/^\/(?:messages|i\/chat)(?:\/|$)/i.test(location.pathname)) return false;
     const root = document.documentElement;
     // Home can briefly unmount its tabs while the feed is moving.
     const mobileHome = /^\/home\/?$/.test(location.pathname) && matchMedia("(max-width: 511.98px)").matches;

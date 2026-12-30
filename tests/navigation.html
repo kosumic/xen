@@ -239,7 +239,31 @@
         check(rect(main.lastElementChild).bottom <= innerHeight - 56, "the last post should clear the tabs");
         main.scrollTop = 0;
         await settle(raised);
-        for (const path of ["/i/flow/login", "/account/switch", "/i/jf/onboarding/web/login", "/compose/post", "/settings", "/i/chat"]) {
+        // Switching to the inbox must leave the global tabs in place. A
+        // conversation or message editor still owns its own controls.
+        const chatTab = nav.querySelector('a[href="/i/chat"]');
+        const chatIcon = chatTab.querySelector("svg");
+        const sidebarHeight = rect(find("aside nav")).height;
+        for (const path of ["/i/chat", "/messages/"]) {
+          go(path);
+          result.textContent = "Checking " + path;
+          await settle(() => near(rect(main).bottom, innerHeight - 80));
+          check(near(rect(chatTab).height, 56) && near(mid(chatTab), bottom() - 28) &&
+            near(rect(chatIcon).width, 24) && near(mid(home()), mid(chatIcon)) &&
+            tapped(chatTab) && tapped(nav.querySelector("a")), "inbox moved or resized the bottom tabs on " + path);
+          check(near(rect(fab).width, 62) && near(rect(find("aside nav")).height, sidebarHeight),
+            "inbox changed unrelated controls on " + path);
+          checkTint();
+          const keyboard = window[Symbol.for("dev.kosumi.xen.navigation")];
+          keyboard.setInsets(innerHeight - bottom(), true);
+          await settle();
+          check(!tapped(chatTab), "inbox tabs still intercept taps with the keyboard open");
+          keyboard.setInsets(innerHeight - bottom(), false);
+          await settle(() => tapped(chatTab));
+          check(tapped(chatTab) && near(rect(chatTab).bottom, bottom()), "inbox did not restore the tabs");
+        }
+        for (const path of ["/i/flow/login", "/account/switch", "/i/jf/onboarding/web/login", "/compose/post", "/settings",
+            "/i/chat/123", "/messages/123", "/messages/compose"]) {
           go(path);
           result.textContent = "Checking " + path;
           await settle(() => rect(home()).width === 30);
@@ -451,6 +475,31 @@
         menu.remove();
         await insetReady();
         check(near(rect(toolbar).top, status), "dismissing a dialog should restore the Home inset");
+
+        // X can mount a drawer outside the viewport, then slide it in
+        // without adding any more elements or changing the route.
+        const side = document.createElement("aside");
+        side.style.cssText = "position:fixed;inset:0 30% 0 0;z-index:20;transform:translateX(-100%);transition:transform 100ms";
+        side.innerHTML = '<div role="dialog" style="height:100%;overflow:auto"><button>Profile</button></div>';
+        document.body.append(side);
+        await settle();
+        check(near(rect(toolbar).top, status), "an offscreen drawer displaced Home");
+        side.style.transform = "none";
+        await settle(() => near(rect(toolbar).top, 0) && tapped(side.querySelector("button")));
+        check(near(rect(toolbar).top, 0) && near(rect(main).top, first) && tapped(side.querySelector("button")),
+          "sliding the profile drawer in did not restore the safe viewport");
+        const dialog = side.firstElementChild;
+        dialog.style.opacity = "0";
+        await insetReady();
+        check(near(rect(toolbar).top, status), "a faded drawer still displaced Home");
+        dialog.style.opacity = "1";
+        await settle(() => near(rect(toolbar).top, 0));
+        check(near(rect(toolbar).top, 0), "revealing a mounted drawer left it under the clock");
+        side.style.transform = "translateX(-100%)";
+        await settle(() => rect(side).right <= 0);
+        await insetReady();
+        check(near(rect(toolbar).top, status), "the hidden drawer kept Home below the status bar");
+        side.remove();
         go("/explore");
         await settle(() => near(rect(main).top, first));
         check(near(rect(toolbar).top, 0) && near(rect(main).top, first), "Explore should keep the normal viewport with the same bottom tabs");

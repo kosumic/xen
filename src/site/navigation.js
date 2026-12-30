@@ -6,6 +6,10 @@ function fitMobileNavigation(css) {
 
   const phone = matchMedia("(max-width: 511.98px)");
   const blocked = /^\/(?:account|settings|login|logout|signup|compose|messages|oauth|i\/(?:chat|flow|jf\/onboarding\/web|oauth2|authorize|premium_sign_up|verified-choose))(?:\/|$)/i;
+  // The inbox shares the global tabs. Leave message composition, scrolling
+  // and all conversation screens under the site's control.
+  const inbox = /^\/(?:i\/chat|messages)\/?$/i;
+  const supportsTabs = path => !blocked.test(path) || inbox.test(path);
   const excluded = 'article,form,dialog,[role="dialog"],[role="alertdialog"],[role="menu"],[aria-modal="true"],[role="tablist"]';
   const outside = 'aside,' + excluded;
   const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
@@ -194,6 +198,36 @@ function fitMobileNavigation(css) {
       rect.right > 0 && rect.left < innerWidth && getComputedStyle(node).visibility === "visible";
   }
 
+  // X mounts its account drawer offscreen. Sliding it in or out doesn't
+  // necessarily change the DOM, so watch the actual panels for visibility.
+  let watchedPanels = [];
+  function checkPanels() {
+    if (watchedPanels.find(visiblePanel) !== panel) schedule();
+  }
+  const panelBounds = new IntersectionObserver(checkPanels, {threshold: [0, .01]});
+  const panelState = new MutationObserver(checkPanels);
+
+  function activePanel(enabled) {
+    const nodes = enabled ? Array.from(document.querySelectorAll(panels)) : [];
+    if (nodes.length !== watchedPanels.length || nodes.some((node, i) => node !== watchedPanels[i])) {
+      watchedPanels = nodes;
+      panelBounds.disconnect();
+      panelState.disconnect();
+      for (const node of nodes) {
+        panelBounds.observe(node);
+        panelState.observe(node, {attributeFilter: ["hidden", "inert", "aria-hidden", "open", "class", "style"]});
+      }
+    }
+    return nodes.find(visiblePanel);
+  }
+
+  // Opacity transitions can finish after the first intersection.
+  for (const event of ["transitionend", "animationend"]) {
+    document.addEventListener(event, e => {
+      if (watchedPanels.some(node => e.target.contains(node))) checkPanels();
+    }, true);
+  }
+
   // A profile keeps the original banner and tab strip in the document.
   // Only its title stays in the fixed layer while the posts move under it.
   function profilePartsForPage() {
@@ -298,7 +332,7 @@ function fitMobileNavigation(css) {
         break;
       }
     }
-    const overlay = next && Array.from(document.querySelectorAll(panels)).find(visiblePanel);
+    const overlay = activePanel(next);
     if (next === masthead && layer === host && events === row && panel === overlay) return false;
     headerSize.disconnect();
     eventChanges.disconnect();
@@ -439,10 +473,11 @@ function fitMobileNavigation(css) {
     if (!root || !document.body) return;
     const changed = path !== location.pathname;
     path = location.pathname;
-    const active = phone.matches && !blocked.test(path) && !document.fullscreenElement;
+    const active = phone.matches && supportsTabs(path) && !document.fullscreenElement;
     const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
-    const button = bar && Array.from(document.querySelectorAll(compose)).find(floating);
-    const parts = bar && !/^\/home\/?$/.test(path) && profilePartsForPage();
+    const tabsOnly = inbox.test(path);
+    const button = bar && !tabsOnly ? Array.from(document.querySelectorAll(compose)).find(floating) : undefined;
+    const parts = bar && !tabsOnly && !/^\/home\/?$/.test(path) && profilePartsForPage();
     route = !bar ? null : /^\/home\/?$/.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
     root.toggleAttribute("data-xen-home", route === "home");
     root.toggleAttribute("data-xen-post", route === "post");
@@ -551,7 +586,7 @@ function fitMobileNavigation(css) {
     },
     refresh() {
       // A tab strip can already be mounted when a sign-in redirect finishes.
-      if (nav && nav.isConnected && !blocked.test(location.pathname)) reportTabs();
+      if (nav && nav.isConnected && supportsTabs(location.pathname)) reportTabs();
       schedule();
     },
     setInsets(bottom, keyboard, top = 0) {
@@ -593,7 +628,7 @@ function fitMobileNavigation(css) {
         (events && !events.isConnected) || (panel && !panel.isConnected) ||
         (replyTarget && !replyTarget.isConnected) ||
         (profile && (!profile.tabs.isConnected || (profile.banner && !profile.banner.isConnected)))) return schedule();
-    if (blocked.test(path)) return;
+    if (!supportsTabs(path)) return;
     for (const change of changes) {
       if (route === "post" && !replyTarget) {
         const watch = 'article,[data-testid="reply"],a[href*="/status/"] time';

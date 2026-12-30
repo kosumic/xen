@@ -4,17 +4,23 @@
  import android.webkit.WebViewClient;
 +import dev.kosumi.xen.HomeScripts;
  import java.util.ArrayList;
-@@ -305,2 +306,3 @@
+@@ -162,3 +163,5 @@
+         web.setDownloadListener(downloads);
++        android.view.GestureDetector videoPress = VideoMenu.detector(web);
+         web.setOnTouchListener((v, e) -> {
++            videoPress.onTouchEvent(e);
+             int action = e.getActionMasked();
+@@ -305,2 +308,3 @@
          try {
 +            HomeScripts.install(context);
              web = new Page(context, mounter.night());
-@@ -323,2 +325,5 @@
+@@ -323,2 +327,5 @@
                      mounter.eventMap(id, Native.MESSAGE, new String[] {"data"}, new Object[] {data});
 +                    if (data != null && ("xen:ready".equals(data) || data.startsWith("xen:ready:"))) {
 +                        HomeScripts.ready(web.getUrl());
 +                    }
                  }
-@@ -329,2 +334,7 @@
+@@ -329,2 +336,7 @@
      private final class Client extends WebViewClient {
 +        @Override
 +        public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -22,7 +28,18 @@
 +        }
 +
          /**
-@@ -656,2 +666,3 @@
+@@ -555,2 +567,9 @@
+-        android.widget.FrameLayout cover = new android.widget.FrameLayout(getContext());
++        android.widget.FrameLayout cover = new android.widget.FrameLayout(getContext()) {
++            private final android.view.GestureDetector videoPress = VideoMenu.detector(web);
++
++            @Override public boolean dispatchTouchEvent(MotionEvent event) {
++                videoPress.onTouchEvent(event);
++                return super.dispatchTouchEvent(event);
++            }
++        };
+         cover.setBackgroundColor(android.graphics.Color.BLACK);
+@@ -656,2 +675,3 @@
                  inlineUrl = null;
 +                HomeScripts.start((String) source[1]);
                  web.loadUrl((String) source[1]);

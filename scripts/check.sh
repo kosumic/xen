@@ -20,6 +20,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ./scripts/test-script-cache.sh
+./scripts/test-video.sh
 nsh check
 
 # Host Clippy skips the Android-only WebView, bitmap and keystore modules.

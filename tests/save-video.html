@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; media-src 'none'">
+<title>Xen video selection</title>
+<style>
+  body { background: #111; color: white; font: 16px/1.4 system-ui; margin: 16px }
+  section { position: relative; margin: 16px 0; height: 25vh; border-radius: 12px; overflow: hidden }
+  video, .surface { position: absolute; inset: 0; width: 100%; height: 100% }
+  .surface { display: grid; place-items: center; background: #444; user-select: none }
+  #target .surface { background: #006fb9 }
+  button { position: absolute; right: 8px; bottom: 8px; padding: 12px }
+  #result { padding: 12px; border-radius: 8px }
+</style>
+<article>
+  <section data-testid="videoPlayer"><video></video><div class="surface">First clip</div></section>
+  <section id="target" data-testid="videoPlayer">
+    <video></video><div class="surface" role="button">Hold here</div>
+    <button type="button">Mute</button>
+  </section>
+</article>
+<div id="result" role="status"></div>
+<script src="../src/site/autoplay.js"></script>
+<script src="../src/site/video.js"></script>
+<script>
+// Simulate the player's download choices without loading media or writing a file.
+const [first, target] = document.querySelectorAll("section");
+const clip = target.querySelector("video");
+const surface = target.querySelector(".surface");
+const mute = target.querySelector("button");
+const result = document.getElementById("result");
+const base = "https://video.twimg.com/ext_tw_video/123/vid/";
+function player(section, link, allowed = true) {
+  const variants = [{content_type:"video/mp4", url:link}];
+  section.__reactProps$fixture = {children:{props:{source:{variants, downloadLink:allowed ? link : undefined}}}};
+}
+player(first, base + "first.mp4");
+player(target, base + "second.mp4");
+keepInlineVideoPlaying();
+const playback = window[Symbol.for("dev.kosumi.xen.video")];
+playback.setActive(true, false);
+const steps = [
+  ["Hold the blue player to select the second clip.", surface, base + "second.mp4"],
+  ["Hold Mute. The speaker must keep its own action.", mute, undefined],
+  ["Hold the blue player with downloads disabled.", surface, "",
+    () => player(target, base + "second.mp4", false)],
+  ["Hold the blue player with a browser download restriction.", surface, "", () => {
+    player(target, base + "second.mp4");
+    clip.setAttribute("controlslist", "nodownload");
+  }],
+  ["Hold the blue player while the site replaces it.", surface, undefined,
+    () => clip.removeAttribute("controlslist"), () => clip.replaceWith(clip.cloneNode())]
+];
+let step = 0, timer, checked = false;
+function next() {
+  if (step === steps.length) {
+    result.textContent = "PASS · " + step + " video selection checks";
+    result.style.background = "#006841";
+    return;
+  }
+  const [message, , , setup] = steps[step];
+  setup?.();
+  result.textContent = message;
+}
+document.addEventListener("touchstart", e => {
+  if (e.target !== steps[step]?.[1] || e.touches.length !== 1) return;
+  const [, , expected, , change] = steps[step];
+  change?.();
+  // Read the selection during a real touch, as Android does on long press.
+  timer = setTimeout(() => {
+    if (playback.heldVideo() !== expected) {
+      result.style.background = "#ac1b2c";
+      result.textContent = "FAIL · " + steps[step][0];
+      step = -1;
+      return;
+    }
+    checked = true;
+  }, 300);
+}, {passive:true});
+for (const name of ["touchend", "touchcancel"]) {
+  document.addEventListener(name, () => {
+    clearTimeout(timer);
+    if (checked) {
+      checked = false;
+      step++;
+      next();
+    }
+  }, {passive:true});
+}
+next();
+</script>
+</html>

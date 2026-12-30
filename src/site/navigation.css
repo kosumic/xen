@@ -300,6 +300,62 @@
   font-size: 24px;
   margin-inline-start: auto;
 }
+/* Keep Block clear of the expanded tap area around X's overflow icon. */
+button[data-xen-block] {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-block: -7px;
+  margin-inline: 0 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #e32149;
+  color: light-dark(#bf163f, #ff6483);
+  background: transparent;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+button[data-xen-block]::before,
+button[data-xen-block]::after {
+  content: "";
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 19px;
+  pointer-events: none;
+}
+button[data-xen-block]::before {
+  height: 19px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+button[data-xen-block]::after {
+  height: 2px;
+  transform: rotate(-45deg);
+  background: currentColor;
+}
+button[data-xen-block]:active {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+[data-xen-block-notice] {
+  position: fixed;
+  bottom: calc(var(--xen-inset, 0px) + 132px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 80%;
+  z-index: 10001;
+  padding: 10px 14px;
+  border-radius: 16px;
+  color: var(--xen-surface, Canvas);
+  background: var(--xen-ink, CanvasText);
+  font: 500 14px/1.35 system-ui;
+  pointer-events: none;
+}
 [data-xen-plus] svg { opacity: 0 !important; pointer-events: none !important }
 [data-xen-plus]::after {
   content: "";

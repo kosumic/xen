@@ -23,6 +23,14 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Blocking a reply author in Xen 0.6.24
+
+Xen adds a red circle-slash icon beside the reply’s overflow menu. Its screen reader label names the account. A tap runs [X’s block flow](https://help.x.com/en/using-x/blocking-and-unblocking-accounts). The [shortcut](../src/site/block.js) checks both the menu item and confirmation heading against the author in the reply’s permalink.
+
+On the Pixel, X exposed one Block action inside two menu containers. Version 0.6.23 stopped at the menu because it treated the containers as separate choices. Version 0.6.24 counts the actions. It still stops if two actions or unrelated menus are present.
+
+In a Pixel test build with the final click disabled, a tap on a live reply reached X’s matching confirmation in 39 ms. The [local reply fixture](../tests/block.html) passed 48 checks in Android 16 WebView. The matching nested menu led to exactly one simulated confirmation. Similar handles, **Unblock**, a reused row, another tap, Back and a late confirmation all left the simulated account untouched.
+
 ## Opening a post and returning to Home in Xen 0.6.22
 
 In two round trips in the Pixel recording, the page moved by 153 px, exactly the height of the Android status bar. The website can mount a post’s header before Android sees the URL change, or report the URL while the old header is still visible. Xen briefly reserved space above the whole WebView during either sequence.

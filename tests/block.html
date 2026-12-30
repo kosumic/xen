@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+<title>Xen reply blocking</title>
+<link rel="stylesheet" href="../src/site/navigation.css">
+<style>
+  :root {color-scheme:light dark; font:16px/1.4 system-ui}
+  * {box-sizing:border-box}
+  body {margin:0}
+  a, button {text-decoration:none;color:inherit;font:inherit;background:none;padding:0;border:0}
+  nav {display:flex;align-items:center;justify-content:space-around;height:56px;position:fixed;inset:auto 0 0}
+  article {padding:12px 16px 16px;display:flex;gap:10px;border-bottom:1px solid #8886}
+  article::before {content:"";width:40px;height:40px;border-radius:50%;background:#7189a3;flex:none}
+  .body {min-width:0;flex:1}
+  .header,.more {display:flex;align-items:center}
+  .more {flex:none}
+  [data-testid=User-Name] {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
+  [data-testid=caret] {width:21px;height:22px;color:#828890}
+  [data-testid=reply],time {color:#828890;font-size:14px}
+  [data-testid=tweetText] {margin:5px 0}
+  [data-slot=embedded-tweet-frame] {border:1px solid #8886;border-radius:12px;padding:8px}
+  #result {position:fixed;bottom:96px;left:12px;right:12px;background:#144b73;color:white;padding:10px;z-index:20}
+  #layers > div {position:fixed;inset:auto 10% 20%;padding:16px;z-index:10;background:Canvas;border:1px solid}
+</style>
+<main><section></section></main>
+<nav><a href="/home">Home</a><a href="/explore">Search</a><a data-testid="AppTabBar_Profile_Link" href="/Me">Profile</a></nav>
+<div id="layers"></div>
+<div id="result">Checking post pages…</div>
+<script src="../src/site/block.js"></script>
+<script src="../src/site/navigation.js"></script>
+<script>
+(async () => {
+  const $ = selector => document.querySelector(selector);
+  const feed = $("section"), layers = $("#layers"), result = $("#result"), tabs = $("nav");
+  const thread = "/Original/status/202";
+  const go = path => history.replaceState({}, "", path);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const blocks = () => Array.from(document.querySelectorAll('button[aria-label^="Block @"]'));
+  let checks = 0, actions = "", scenario = "";
+  function check(test, message) {
+    if (!test) throw Error(scenario + " " + message);
+    ++checks;
+  }
+  async function settle() {
+    for (let n = 0; n < 4; n++) await frame();
+  }
+  function post(handle, id, wrapped = false) {
+    const url = "/" + handle + "/status/" + id;
+    return '<div data-testid="cellInnerDiv"><div' + (wrapped ? ' data-href="'+url+'"' : '') + '>' +
+      '<article data-testid="tweet" role="article"><div class="body"><div class="header">' +
+      '<div data-testid="User-Name"><a href="/'+handle+'"><b>'+handle+'</b> @'+handle+'</a> ' +
+      (wrapped ? '' : '<a href="'+url+'"><time>1h</time></a>') + '</div>' +
+      '<div class="more"><button aria-label="More" data-testid="caret">•••</button></div></div>' +
+      '<div data-testid="tweetText">Local example from @'+handle+'</div>' +
+      '<button data-testid="reply">Reply</button></div></article></div></div>';
+  }
+  function setup() {
+    go(thread);
+    if (!tabs.isConnected) document.body.append(tabs);
+    feed.innerHTML = post("Original", 202) + post("Commenter", 303) + post("Other", 404, true);
+    const reply = feed.children[1];
+    reply.querySelector('[data-testid="tweetText"]').insertAdjacentHTML("afterend",
+      '<div data-slot="embedded-tweet-frame"><a href="/Quoted/status/505"><time>Quoted post</time></a>' +
+      '<button data-testid="caret">⋯</button></div>');
+    reply.querySelector("article").onclick = () => actions += "opened post ";
+    reply.querySelector('[aria-label="More"]').onclick = event => {
+      event.stopPropagation();
+      actions += "more ";
+      setTimeout(openMenu, 10);
+    };
+  }
+  function openMenu() {
+    const text = scenario === "Similar name" ? "Block @Commenter2" :
+      scenario === "Already blocked" ? "Unblock @Commenter" : "Block \u2066@commenter\u2069";
+    layers.innerHTML = '<div data-testid="sheetDialog"><div role="menuitem">Mute @Commenter</div>' +
+      '<div role="menuitem" tabindex="0" data-testid="block">'+text+'</div></div>';
+    const item = layers.querySelector('[data-testid="block"]');
+    if (scenario === "Layered menu") {
+      // The phone site exposes one Block action through two menu containers.
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("role", "menu");
+      wrapper.style.height = "0";
+      wrapper.append(layers.firstChild);
+      layers.append(wrapper);
+    }
+    if (scenario === "Two menus") layers.insertAdjacentHTML("beforeend", '<div role="menu">Another menu</div>');
+    if (scenario === "Two Block items") {
+      const extra = item.cloneNode(true);
+      extra.onclick = () => actions += "duplicate ";
+      item.after(extra);
+    }
+    if (scenario === "No tabs under menu") tabs.remove();
+    if (scenario === "Stale prompt") {
+      layers.insertAdjacentHTML("beforeend", '<div hidden data-testid="confirmationSheetDialog">' +
+        '<h1>Block @Commenter?</h1><button data-testid="confirmationSheetConfirm">Block</button></div>');
+      layers.lastChild.querySelector("button").onclick = () => actions += "confirmed ";
+    }
+    item.focus();
+    item.onclick = () => {
+      actions += "selected ";
+      if (scenario === "Stale prompt") {
+        layers.firstChild.remove();
+        layers.lastChild.hidden = false;
+        return;
+      }
+      layers.replaceChildren();
+      if (scenario === "Reused row") feed.children[1].outerHTML = post("Different", 405);
+      if (scenario === "Changed link") feed.children[1].querySelector("time").closest("a").href = "/Other/status/405";
+      if (scenario === "Left post") go("/home");
+      if (scenario === "Back") window.dispatchEvent(new PopStateEvent("popstate"));
+      if (scenario === "Interrupted") document.body.dispatchEvent(new PointerEvent("pointerdown"));
+      setTimeout(openPrompt, scenario === "Late prompt" ? 2800 : scenario === "No tabs under menu" ? 130 : 20);
+    };
+  }
+  function openPrompt() {
+    const title = scenario === "Different author" ? "Block @Other?" : "Block @Commenter?";
+    const action = scenario === "Different action" ? "Delete" : "Block";
+    layers.innerHTML = '<div data-testid="confirmationSheetDialog"><h1 role="heading">'+title+'</h1>' +
+      '<button data-testid="confirmationSheetConfirm">'+action+'</button><button>Cancel</button></div>';
+    const button = layers.querySelector("button");
+    if (scenario === "Duplicate actions") button.after(button.cloneNode(true));
+    button.focus();
+    layers.onclick = () => actions += "confirmed ";
+  }
+  try {
+    setup();
+    fitMobileNavigation("", watchReplyBlocks);
+    await settle();
+    if (innerWidth >= 512) {
+      check(!blocks().length, "wide screens keep ordinary menus");
+    } else {
+      const eligible = () => blocks().map(b => b.getAttribute("aria-label")).join() === "Block @Commenter,Block @Other";
+      check(eligible(), "expected one button per reply, none on the parent or quote");
+      check(blocks().every(b => !b.innerText.trim()), "the reply shortcut should be icon-only");
+      feed.insertAdjacentHTML("afterbegin", post("Ancestor", 101));
+      feed.insertAdjacentHTML("beforeend", post("Me", 606) + '<div data-testid="placementTracking">'+post("Ad", 707)+'</div>');
+      await settle();
+      check(eligible(), "context, self and ad must stay untouched");
+      feed.insertAdjacentHTML("beforeend", '<h2>Discover more</h2>' + post("Suggested", 909));
+      await settle();
+      check(eligible(), "suggested posts must stay untouched");
+      feed.children[1].remove();
+      await settle();
+      check(eligible(), "keep replies when the parent scrolls out");
+      feed.children[1].outerHTML = post("New", 808);
+      await settle();
+      check(blocks()[0]?.getAttribute("aria-label") === "Block @New", "replace a recycled author");
+      for (const route of ["/home", "/Original", thread+"/photo/1", "/i/chat", "/Other/status/999"]) {
+        go(route);
+        await settle();
+        check(!blocks().length, "unexpected block control on " + route);
+      }
+      setup();
+      fitMobileNavigation("", watchReplyBlocks);
+      await settle();
+      check(eligible(), "back to the post");
+      blocks()[0].click();
+      await wait(120);
+      check(!actions, "ignore scripted clicks");
+      feed.children[1].querySelector('[aria-label="More"]').click();
+      await wait(120);
+      check(actions === "more ", "ordinary More should only open the menu");
+      layers.replaceChildren();
+      for (const [name, expected] of [
+        ["Layered menu", "more selected confirmed "], ["One tap", "more selected confirmed "],
+        ["No tabs under menu", "more selected confirmed "], ["Two menus", "more "], ["Two Block items", "more "],
+        ["Similar name", "more "], ["Already blocked", "more "],
+        ["Different author", "more selected "], ["Different action", "more selected "],
+        ["Duplicate actions", "more selected "], ["Reused row", "more selected "],
+        ["Changed link", "more selected "], ["Left post", "more selected "], ["Back", "more selected "],
+        ["Interrupted", "more selected "], ["Late prompt", "more selected "], ["Stale prompt", "more selected "]
+      ]) {
+        scenario = name;
+        actions = "";
+        layers.onclick = null;
+        layers.replaceChildren();
+        setup();
+        await settle();
+        const button = blocks()[0];
+        const r = button.getBoundingClientRect(), x = r.x + r.width/2, y = r.y + r.height/2;
+        const more = feed.children[1].querySelector('[aria-label="More"]').getBoundingClientRect();
+        check(button === document.elementFromPoint(x, y) && more.left - r.right >= 10 && r.height >= 30,
+          "Block and More need separate tap targets");
+        result.textContent = name + " · Tap the block icon on @Commenter";
+        console.log("TAP", name, Math.round(x*devicePixelRatio), Math.round(y*devicePixelRatio));
+        await new Promise(resolve => button.addEventListener("click", resolve, {once:true}));
+        await wait(name === "Late prompt" || name === "Stale prompt" ? 3100 : 370);
+        check(actions === expected, "observed " + JSON.stringify(actions) + " instead of " + JSON.stringify(expected));
+      }
+    }
+    result.textContent = "PASS · " + checks + " reply checks";
+  } catch (error) {
+    result.textContent = "FAIL · " + checks + " · " + error.message;
+  }
+  console.log(result.textContent);
+})();
+</script>
+</html>

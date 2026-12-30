@@ -1,6 +1,6 @@
 // Keep the site's actual controls, handlers and badges. Only decorate a
 // recognized phone tab strip, never a top tab list, drawer or post toolbar.
-function fitMobileNavigation(css) {
+function fitMobileNavigation(css, watchBlocks) {
   const key = Symbol.for("dev.kosumi.xen.navigation");
   if (window[key]) return window[key].refresh();
 
@@ -21,7 +21,7 @@ function fitMobileNavigation(css) {
   const profileParts = 'a[href$="/header_photo"],[data-testid="UserName"],img[src*="/profile_banners/"]';
   const header = pageHeader + ',' + timelines;
   const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
-  const panels = menus + ',dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[data-testid="sheetDialog"]';
+  const panels = menus + ',dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"],[data-testid="sheetDialog"],[data-testid="confirmationSheetDialog"]';
   const navigation = 'nav,[role="navigation"]';
   const home = 'a[href="/home"],[data-testid="AppTabBar_Home_Link"],svg:is([data-icon="icon-home"],[data-icon="icon-home-fill"])';
   const other = 'a:is([href="/explore"],[href="/notifications"],[href="/i/chat"],[href="/messages"]),[data-testid="AppTabBar_Notifications_Link"],[data-icon^="icon-bell"]';
@@ -31,6 +31,7 @@ function fitMobileNavigation(css) {
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
+  const setBlockThread = watchBlocks?.();
   let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
   let masthead, layer, events, eventSpace, panel, inset = 0, travel = 0, collapse = 0;
@@ -505,6 +506,8 @@ function fitMobileNavigation(css) {
     route = !bar ? null : homePath.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
     root.toggleAttribute("data-xen-home", route === "home");
     root.toggleAttribute("data-xen-post", route === "post");
+    // A sheet can temporarily take the bottom tabs out of the layout.
+    setBlockThread?.(active && (bar || style) && postPath.test(path) ? path : null);
     const headerChanged = fitHeader(bar);
     fitProfile(parts);
     fitReply();

@@ -23,6 +23,16 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Opening a post and returning to Home in Xen 0.6.22
+
+In two round trips in the Pixel recording, the page moved by 153 px, exactly the height of the Android status bar. The website can mount a post’s header before Android sees the URL change, or report the URL while the old header is still visible. Xen briefly reserved space above the whole WebView during either sequence.
+
+Home and individual post links now keep the same full-height WebView. When X removes the controls between those two screens, Xen keeps the existing top padding until the next header appears, for at most 500 ms. A drawer, dialog or different destination cancels that behavior. The [route checks](../tests/routes.html) sample the viewport and first row across the frames where the header and tabs are missing.
+
+An Android 16 emulator exercised four open-and-back cycles with a local page, including a quick return and separate removal of the header and tabs. The old WebView moved down by the emulator’s 156 px status bar. In the updated build the WebView stayed at y = 0 with a height of 2142 px and the first row of the equal-height test pages stayed at y = 287 px.
+
+On the Pixel running the signed build, Android reported a 960 × 2142 WebView in all 17 samples after opening a live post and all 19 after pressing Android Back. The post’s Back and reply controls appeared, followed by the Home tabs on return. Bounds sampling checks the native layout and can miss a single rendered frame.
+
 ## Home script cache in Xen 0.6.21
 
 On a signed-in Pixel 9 Pro, the first three public scripts totaled 2.66 MiB after decompression. On three repeat cold launches, [Xen’s Android cache](../android/ScriptCache.java) served all nine requests from disk. The table measures disk reads from the first eligible request to the last of the three responses, document readiness from the start of navigation to `DOMContentLoaded`, and live posts from process start.

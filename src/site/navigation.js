@@ -15,6 +15,7 @@ function fitMobileNavigation(css) {
   const pageHeader = 'header,[role="banner"],[data-page-header],[data-testid="TopNavBar" i]';
   const timelines = '[role="tablist"],[data-pinned-timeline]';
   const back = '[data-testid="app-bar-back"]';
+  const homePath = /^\/home\/?$/;
   const postPath = /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{0,19}\/?$/i;
   const profilePath = /^\/([a-z0-9_]{1,15})(?:\/(?:with_replies|highlights|media|articles))?\/?$/i;
   const profileParts = 'a[href$="/header_photo"],[data-testid="UserName"],img[src*="/profile_banners/"]';
@@ -33,7 +34,7 @@ function fitMobileNavigation(css) {
   let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
   let masthead, layer, events, eventSpace, panel, inset = 0, travel = 0, collapse = 0;
-  let reply, replyTarget;
+  let reply, replyTarget, headerSwap;
   let profile;
   const marks = [];
 
@@ -332,7 +333,9 @@ function fitMobileNavigation(css) {
         break;
       }
     }
-    const overlay = activePanel(next);
+    const overlay = activePanel(next || headerSwap);
+    if (next || overlay) endHeaderSwap();
+    if ((!next && !headerSwap) || overlay) setTop(0);
     if (next === masthead && layer === host && events === row && panel === overlay) return false;
     headerSize.disconnect();
     eventChanges.disconnect();
@@ -360,12 +363,17 @@ function fitMobileNavigation(css) {
     }
     measureHeader();
     panel = overlay;
-    if (!masthead || panel) setTop(0);
     return true;
+  }
+
+  function endHeaderSwap() {
+    clearTimeout(headerSwap);
+    headerSwap = undefined;
   }
 
   // A hidden strip still owns the inset. No scroll events cross the bridge.
   function reportTabs() {
+    if (headerSwap || path !== location.pathname) return;
     let message = nav ? "xen:tabs" : "xen:no-tabs";
     if (nav && masthead && !panel) {
       const height = Math.round(travel - inset);
@@ -471,14 +479,30 @@ function fitMobileNavigation(css) {
     pending = false;
     const root = document.documentElement;
     if (!root || !document.body) return;
-    const changed = path !== location.pathname;
+    const previous = path;
     path = location.pathname;
+    const changed = previous !== path;
     const active = phone.matches && supportsTabs(path) && !document.fullscreenElement;
+    // X replaces the two headers and sometimes the bottom bar in separate
+    // renders. Keep the existing padding across the gap. A real panel or a
+    // different destination cancels this immediately, even without a header.
+    if (changed || !active || typing) {
+      endHeaderSwap();
+      if (active && !typing && inset > 0 &&
+          ((homePath.test(previous) && postPath.test(path)) ||
+           (postPath.test(previous) && homePath.test(path)))) {
+        headerSwap = setTimeout(() => {
+          endHeaderSwap();
+          if (!masthead) setTop(0);
+          reportTabs();
+        }, 500);
+      }
+    }
     const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
     const tabsOnly = inbox.test(path);
     const button = bar && !tabsOnly ? Array.from(document.querySelectorAll(compose)).find(floating) : undefined;
-    const parts = bar && !tabsOnly && !/^\/home\/?$/.test(path) && profilePartsForPage();
-    route = !bar ? null : /^\/home\/?$/.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
+    const parts = bar && !tabsOnly && !homePath.test(path) && profilePartsForPage();
+    route = !bar ? null : homePath.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
     root.toggleAttribute("data-xen-home", route === "home");
     root.toggleAttribute("data-xen-post", route === "post");
     const headerChanged = fitHeader(bar);
@@ -524,6 +548,8 @@ function fitMobileNavigation(css) {
   function schedule() {
     if (pending) return;
     pending = true;
+    // Apply the destination's styles before the first paint after a route change.
+    if (headerSwap || (path && path !== location.pathname)) return queueMicrotask(refresh);
     // Background WebViews can stop delivering animation frames during a
     // navigation. Batch the DOM changes without depending on a paint.
     setTimeout(refresh, 0);
@@ -593,7 +619,7 @@ function fitMobileNavigation(css) {
       const root = document.documentElement;
       root.style.setProperty("--xen-bottom", bottom + "px");
       root.toggleAttribute("data-xen-keyboard", keyboard);
-      setTop(masthead && !keyboard && !panel ? top : 0);
+      setTop((masthead || headerSwap) && !keyboard && !panel ? top : 0);
       if (typing === keyboard) return;
       typing = keyboard;
       if (typing) requestAnimationFrame(revealEditor);
@@ -637,7 +663,7 @@ function fitMobileNavigation(css) {
         }
       }
       if (nav && (nav.contains(change.target) || change.target.closest?.("[data-xen-wrap]"))) return schedule();
-      if ((route || (nav && profilePath.test(path))) && !change.target.closest?.("article")) {
+      if ((headerSwap || route || (nav && profilePath.test(path))) && !change.target.closest?.("article")) {
         if (layer?.contains(change.target)) return schedule();
         const watch = header + "," + panels + "," + back + "," + profileParts;
         for (const added of change.addedNodes) {

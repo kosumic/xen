@@ -27,17 +27,7 @@ impl Post {
     /// Only a simple, local X post link may open from the cache. Compose a
     /// fresh path so no query string or redirect can survive a restart.
     pub fn target(&self) -> Option<String> {
-        if !(1..=15).contains(&self.handle.len())
-            || !self
-                .handle
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || self.id.is_empty()
-            || self.id.starts_with('0')
-            || self.id.len() > 20
-            || !self.id.bytes().all(|b| b.is_ascii_digit())
-            || self.id.parse::<u64>().is_err()
-        {
+        if !login::valid_handle(&self.handle) || !login::valid_post_id(&self.id) {
             return None;
         }
         let origin = login::HOME.strip_suffix("/home")?;

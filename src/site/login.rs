@@ -40,10 +40,22 @@ pub(super) struct PageStatus {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Page {
     Home,
+    Post,
     Login,
     Accounts,
     Sensitive,
     Other,
+}
+
+pub(super) fn valid_handle(name: &str) -> bool {
+    (1..=15).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub(super) fn valid_post_id(id: &str) -> bool {
+    !id.starts_with('0')
+        && id.len() <= 20
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u64>().is_ok()
 }
 
 impl Page {
@@ -73,6 +85,12 @@ pub(super) fn page(url: &str) -> Option<Page> {
             match (parts.next()?, parts.next()) {
                 ("login" | "logout" | "signup" | "account" | "settings" | "oauth", _)
                 | ("i", Some("flow" | "oauth2" | "authorize")) => Page::Sensitive,
+                _ if path.split_once("/status/").is_some_and(|(name, id)| {
+                    (name == "i/web" || valid_handle(name)) && valid_post_id(id)
+                }) =>
+                {
+                    Page::Post
+                }
                 _ => Page::Other,
             }
         }

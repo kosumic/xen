@@ -155,6 +155,56 @@ fn boot(
 }
 
 #[test]
+fn opening_and_closing_a_post_keeps_the_same_full_height_webview() -> Result<(), String> {
+    for header_first in [true, false] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = start(storage)?;
+        app.set_environment("Pixel gesture navigation", |env| {
+            env.safe_area.top = Points(68.);
+            env.safe_area.bottom = Points(24.);
+        })?;
+        navigate(&mut app, login::HOME)?;
+        message(&mut app, "xen:home-tabs:116")?;
+        controls_appear(&mut app)?;
+        let original = app.screen().id("id:x.com")?;
+        let full_height = |app: &Headless| -> Result<(), String> {
+            assert_eq!(app.screen().id("id:x.com")?, original);
+            let bounds = app.screen().layout("id:x.com")?.unwrap().bounds;
+            assert_eq!(bounds.origin.y, Points(0.));
+            assert_eq!(bounds.size.height, Points(890.));
+            Ok(())
+        };
+        full_height(&app)?;
+        for post in [
+            "https://x.com/lee/status/42",
+            "https://x.com/i/web/status/42?ref=home",
+        ] {
+            for (url, header) in [
+                (post, "xen:detail-tabs"),
+                (login::HOME, "xen:home-tabs:116"),
+            ] {
+                // The website can switch headers before Android observes the new URL,
+                // or the new URL can arrive while the old header is still visible.
+                if header_first {
+                    message(&mut app, header)?;
+                    full_height(&app)?;
+                }
+                navigate(&mut app, url)?;
+                full_height(&app)?;
+                message(&mut app, header)?;
+                full_height(&app)?;
+            }
+        }
+        navigate(&mut app, "https://x.com/lee/status/42/photo/1")?;
+        assert_eq!(
+            app.screen().layout("id:x.com")?.unwrap().bounds.origin.y,
+            Points(68.)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn back_follows_the_visible_page_even_during_fast_in_page_navigation() -> Result<(), String> {
     let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
     let (mut app, _) = launch(storage, Some(Preview::Image))?;

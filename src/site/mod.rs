@@ -178,7 +178,7 @@ impl Browser {
             if !self.back_available.get()
                 || !matches!(
                     self.page.get(),
-                    Some(Page::Other | Page::Sensitive | Page::Accounts)
+                    Some(Page::Post | Page::Other | Page::Sensitive | Page::Accounts)
                 )
             {
                 return false;
@@ -300,17 +300,28 @@ impl Browser {
         if !matches!(self.screen.get(), Screen::Website(_)) {
             return;
         }
-        let changed = self.location.replace(Some(page)) != Some(page);
+        let previous_location = self.location.replace(Some(page));
+        let changed = previous_location != Some(page);
         if page != Page::Home {
             self.retry_height.set(0);
         }
         if page.protected() {
             self.phone_layout.set(PhoneLayout::Page);
-        } else if matches!(self.phone_layout.get(), PhoneLayout::HomeTimeline(_))
-            && page != Page::Home
-            || self.phone_layout.get() == PhoneLayout::Detail && page != Page::Other
-        {
-            self.phone_layout.set(PhoneLayout::BottomTabs);
+        } else if changed {
+            // The URL may arrive before the replacement header. Both reading
+            // surfaces draw behind the clock, so keep the WebView in place.
+            match (self.phone_layout.get(), previous_location, page) {
+                (PhoneLayout::HomeTimeline(_), _, Page::Post) => {
+                    self.phone_layout.set(PhoneLayout::Detail);
+                }
+                (PhoneLayout::Detail, Some(Page::Post), Page::Home) => {
+                    self.phone_layout.set(PhoneLayout::HomeTimeline(0));
+                }
+                (PhoneLayout::HomeTimeline(_) | PhoneLayout::Detail, _, _) => {
+                    self.phone_layout.set(PhoneLayout::BottomTabs);
+                }
+                _ => {}
+            }
         }
         if page.protected() {
             self.pending_url.replace(None);
@@ -430,7 +441,18 @@ impl Browser {
                 PhoneLayout::Page
             }
             Some(Page::Home) if matches!(requested, PhoneLayout::HomeTimeline(_)) => requested,
-            Some(Page::Other) if requested == PhoneLayout::Detail => requested,
+            Some(Page::Post | Page::Other) if requested == PhoneLayout::Detail => requested,
+            // History-only navigation can also deliver the header first.
+            // Hold the existing inset until Android catches up with the URL.
+            Some(Page::Home | Page::Post)
+                if self.under_status_bar()
+                    && matches!(
+                        requested,
+                        PhoneLayout::HomeTimeline(_) | PhoneLayout::Detail
+                    ) =>
+            {
+                return;
+            }
             _ if requested == PhoneLayout::Page => PhoneLayout::Page,
             _ => PhoneLayout::BottomTabs,
         };

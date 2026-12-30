@@ -87,6 +87,35 @@
       await check(() => near(rect(bar).top, status) && tapped(back), "back should clear the clock");
       await check(() => near(rect(target).top, rect(bar).bottom), "post should begin after the title");
       await check(() => dockAt(64) && !tapped($("#compose")), "reply should sit above visible tabs");
+      // Home and post detail use equal-height placeholders here so even a
+      // single frame with an extra or missing status bar can be detected.
+      const fixed = $("#fixed"), tabs = $("#bottom");
+      const firstRow = rect(target).top, viewport = innerHeight;
+      const title = Array.from(bar.children);
+      const homeTabs = document.createElement("div");
+      homeTabs.setAttribute("role", "tablist");
+      homeTabs.innerHTML = '<button role="tab">For you</button>';
+      async function swap(url, controls, detachTabs) {
+        go(url);
+        fixed.remove();
+        if (detachTabs) tabs.remove();
+        const unchanged = () => near(rect(target).top, firstRow) && innerHeight === viewport;
+        for (let i = 0; i < 3; ++i) {
+          await frame();
+          if (!unchanged()) throw Error("viewport jumped while replacing the header on " + url);
+        }
+        bar.replaceChildren(...controls);
+        document.body.append(fixed);
+        if (detachTabs) document.body.append(tabs);
+        for (let i = 0; i < 5; ++i) {
+          await frame();
+          if (!unchanged()) throw Error("viewport jumped after mounting the header on " + url);
+        }
+        await check(() => near(rect(bar).top, status) && unchanged(), "header moved on " + url);
+      }
+      await swap("/home", [homeTabs], true);
+      await swap(post, title, false);
+      await check(() => dockAt(64) && tapped(back), "reply and Back should work after reopening a post");
       dock().click();
       await check(() => replies === 1, "reply opened the wrong thread");
       const height = rect(bar).bottom;

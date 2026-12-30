@@ -14,7 +14,7 @@ function sampleHome(withPixels = false) {
     'input:not([type="hidden"])', 'textarea', 'select', 'form', '[contenteditable="true"]',
     'iframe', 'dialog', '[role="dialog"]', '[role="alertdialog"]', '[role="menu"]', '[role="alert"]',
     '[aria-modal="true"]', '[data-testid="sheetDialog"]', '[data-testid="Drawer-Header"]',
-    '[data-testid="toast"]', '[data-testid="DMDrawer"]', '[data-testid="accountSwitcher" i]',
+    '[data-testid="toast"]', '[data-xen-block-notice]', '[data-testid="DMDrawer"]', '[data-testid="accountSwitcher" i]',
     '[data-slot="xds-menu-content"]'
   ].join(",");
   if (Array.from(document.querySelectorAll(excluded)).some(visible)) return;
@@ -142,8 +142,11 @@ function sampleHome(withPixels = false) {
   function fullRow(article, until) {
     if (!header || innerWidth >= 512 || !document.documentElement.hasAttribute("data-xen-home")) return null;
     const r = article.getBoundingClientRect();
+    // The post must fill a row. Its heading alone can be shorter when
+    // the rest of the cached card comes from a tall video's still.
+    if (r.left > 2 || r.right < innerWidth - 2 || r.height < 42) return null;
     if (until !== undefined) r.height = until - r.top;
-    if (r.left > 2 || r.right < innerWidth - 2 || r.height < 42 ||
+    if (r.height < 2 ||
         fixed.some(box => box.top + 1 < r.bottom && box.bottom - 1 > r.top) ||
         article.querySelector('form,iframe')) return null;
     return crop(article, article, r);

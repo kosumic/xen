@@ -73,6 +73,39 @@
       expect(revealed === 1, "Repeated handoff after " + name);
     }
 
+    // Simulate the foreground startup deadline. X can add a playable
+    // event beside the tabs while the Home feed is still empty.
+    let restarts = 0;
+    const deadline = () => window[Symbol.for("dev.kosumi.xen.startup")]?.(() => ++restarts);
+    const stalled = loading + '<button>Play event</button>';
+    const firstLoad = performance.getEntriesByType("navigation")[0]?.type !== "reload";
+    for (const [name, change] of [
+      ["untouched", () => {}],
+      ["tap", () => main.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}))],
+      ["keyboard", () => main.dispatchEvent(new KeyboardEvent("keydown", {bubbles:true}))],
+      ["draft", () => main.insertAdjacentHTML("afterbegin", "<textarea hidden>Draft</textarea>")],
+      ["prompt", () => main.insertAdjacentHTML("afterbegin", '<div role="dialog">Continue</div>')],
+      ["live feed", () => main.insertAdjacentHTML("afterbegin", "<article>Just arrived</article>")],
+      ["left Home", () => history.replaceState({}, "", "/search")],
+      ["Back", () => window.dispatchEvent(new PopStateEvent("popstate"))]
+    ]) {
+      history.replaceState({}, "", "/home");
+      main.innerHTML = stalled;
+      let ready = false;
+      restarts = 0;
+      watchStartup(() => ready = true);
+      await paint();
+      expect(!ready, "A header action displaced saved posts before " + name);
+      change();
+      deadline();
+      deadline();
+      expect(restarts === (firstLoad && name === "untouched" ? 1 : 0), "Unexpected restart count after " + name);
+      main.innerHTML = "<article>Finished loading</article>";
+      await paint();
+      expect(ready, "A live post could not take over after " + name);
+    }
+    history.replaceState({}, "", "/home");
+
     // The feed failed, but X still offers its own Retry. The header and
     // button must remain usable above saved posts while we await a result.
     let retryReady = 0;
@@ -90,6 +123,9 @@
     };
     retry.click();
     await paint();
+    restarts = 0;
+    deadline();
+    expect(restarts === 0, "do not interrupt X’s own Retry with automatic recovery");
     expect(taps === 1 && !retryReady && retrySizes.at(-1) === 0, "X must keep its own click handler");
     main.innerHTML = "<article>A live post</article>";
     await paint();

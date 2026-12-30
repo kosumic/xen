@@ -21,7 +21,7 @@ const PAGE_SCRIPT: &str = concat!(
     include_str!("navigation.js"),
     "\nfitMobileNavigation(`",
     include_str!("navigation.css"),
-    "`, watchReplyBlocks);\n",
+    "`, watchPostBlocks);\n",
     include_str!("autoplay.js"),
     "\n",
     include_str!("video.js"),
@@ -34,6 +34,7 @@ const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
 const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x536471, 0x8b98a5);
 const BLUE: AdaptiveColor = AdaptiveColor::rgb(0x006fb9, 0x1d9bf0);
 const SLOW_START_SECONDS: u8 = 8;
+const HOME_RECOVERY_SECONDS: u8 = 12;
 
 // Android can finish the document while X is still showing its logo.
 // The first live Home layout can also restore a scrolled post.
@@ -43,6 +44,10 @@ const CHECK_READY: &str = concat!(
     "\nwatchStartup(rows => window.nsh.postMessage(rows ? 'xen:ready:' + JSON.stringify(rows) : 'xen:ready'),",
     " height => window.nsh.postMessage('xen:home-retry:' + height)); })();"
 );
+// Ask the existing startup observer to recheck the page before reloading.
+// The counter lives outside the document so a reload cannot reset it.
+const RECOVER_HOME: &str = "if (window === window.top && location.href === 'https://x.com/home') \
+    window[Symbol.for('dev.kosumi.xen.startup')]?.(() => location.reload());";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -511,6 +516,7 @@ impl Browser {
         spawn(async move {
             #[cfg(target_os = "android")]
             let mut recorder = android::preview::Recorder::default();
+            let mut recovery = HOME_RECOVERY_SECONDS;
             loop {
                 timer(Duration::from_secs(1)).await;
                 if lifecycle() != nsh_core::platform::Lifecycle::Active {
@@ -527,6 +533,20 @@ impl Browser {
                         preview.dismiss();
                     }
                     self.view.inject_java_script(CHECK_READY);
+                    if recovery > 0 {
+                        recovery -= 1;
+                        if recovery == 0
+                            && initial == login::HOME
+                            && self.location.get() == Some(Page::Home)
+                            && self.pending_url.get().is_none()
+                            && waiting.get() == Some(SLOW_START_SECONDS)
+                            && self.retry_height.get() == 0
+                            && keyboard_height().0 == 0.
+                            && network().online()
+                        {
+                            self.view.inject_java_script(RECOVER_HOME);
+                        }
+                    }
                 }
                 if let Some(node) = self.view.node()
                     && let Some(status) = login::page_status(node).await

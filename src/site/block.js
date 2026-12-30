@@ -1,6 +1,6 @@
-// Only mounted on phone post pages. All account actions go through X's
-// controls, starting with a real tap on a specific reply.
-function watchReplyBlocks() {
+// All account actions go through X's controls, starting with a real tap
+// on a specific timeline post or reply.
+function watchPostBlocks() {
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
   const menu = '[data-testid="sheetDialog"],[role="menu"]';
   const prompt = '[data-testid="confirmationSheetDialog"]';
@@ -26,28 +26,31 @@ function watchReplyBlocks() {
     if (match) return {handle: match[1], id: match[2]};
   }
 
-  function replies() {
+  function targets() {
     const found = new Map();
     if (!path || location.pathname !== path) return found;
-    const id = path.match(/\/status\/(\d+)/i)[1];
+    const id = path.match(/\/status\/(\d+)/i)?.[1];
     const cards = Array.from(document.querySelectorAll("article")).filter(card =>
       card.closest(primary) && !card.parentElement.closest(excluded));
     const posts = cards.map(identity);
-    const start = posts.findIndex(post => post?.id === id);
-    if (start >= 0) conversation = cards[start].closest('section,[role="region"],' + primary);
-    // X recycles rows as we scroll. Keep working below the fold only in
-    // the same conversation where the open post was actually seen.
-    if (!conversation?.isConnected) return found;
+    let start = -1, related;
+    if (id) {
+      start = posts.findIndex(post => post?.id === id);
+      if (start >= 0) conversation = cards[start].closest('section,[role="region"],' + primary);
+      // X recycles rows as we scroll. Keep working below the fold only in
+      // the same conversation where the open post was actually seen.
+      if (!conversation?.isConnected) return found;
+      related = Array.from(conversation.querySelectorAll('h2,[role="heading"]')).find(heading =>
+        !heading.closest("article") && /^(?:Discover more|More posts|Related posts)$/i.test(heading.textContent.trim()));
+    }
     const self = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')?.pathname.toLowerCase();
-    const related = Array.from(conversation.querySelectorAll('h2,[role="heading"]')).find(heading =>
-      !heading.closest("article") && /^(?:Discover more|More posts|Related posts)$/i.test(heading.textContent.trim()));
     for (let i = start + 1; i < cards.length; ++i) {
       const card = cards[i], post = posts[i];
       if (related?.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) break;
-      if (!post || !conversation.contains(card) || post.id === id ||
+      if (!post || (id && !conversation.contains(card)) || post.id === id ||
           self === "/" + post.handle.toLowerCase()) continue;
       // With the parent offscreen, older status IDs can only be context.
-      if (start < 0 && (post.id.length < id.length || (post.id.length === id.length && post.id < id))) continue;
+      if (id && start < 0 && (post.id.length < id.length || (post.id.length === id.length && post.id < id))) continue;
       const more = own(card, caret);
       if (!more || more.matches('[disabled],[aria-disabled="true"]') || !own(card, '[data-testid="reply"]') ||
           !own(card, 'a[href="/' + post.handle + '" i]')) continue;
@@ -144,7 +147,7 @@ function watchReplyBlocks() {
 
   function block(card, target) {
     const {more, handle} = target;
-    if (pending || document.hidden || !enabled(more) || !same(replies().get(card), target)) return;
+    if (pending || document.hidden || !enabled(more) || !same(targets().get(card), target)) return;
     const existing = new Set(document.querySelectorAll(panels));
     if (Array.from(existing).some(visible)) return;
     const expected = "block @" + handle.toLowerCase();
@@ -177,7 +180,7 @@ function watchReplyBlocks() {
         '[role="menuitem"][data-testid="block"]';
       const actions = Array.from(document.querySelectorAll(selector)).filter(node => fresh.includes(node.closest(scope)));
       if (!actions.length) return;
-      if (!same(replies().get(card), target)) return cancel();
+      if (!same(targets().get(card), target)) return cancel();
       const [action] = actions;
       if (actions.length !== 1 || action.closest("article,form") || !enabled(action) ||
           opened.some(node => !menuLayers?.has(node) && !node.contains(action))) return fallback();
@@ -210,7 +213,7 @@ function watchReplyBlocks() {
 
   function refresh() {
     frame = null;
-    const current = replies();
+    const current = targets();
     for (const [card, target] of buttons) {
       if (same(current.get(card), target) && target.button.nextElementSibling === target.more) continue;
       target.button.remove();

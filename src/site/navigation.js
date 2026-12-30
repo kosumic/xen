@@ -17,6 +17,7 @@ function fitMobileNavigation(css, watchBlocks) {
   const back = '[data-testid="app-bar-back"]';
   const homePath = /^\/home\/?$/;
   const postPath = /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{0,19}\/?$/i;
+  const timelinePath = /^\/(?:home|explore|search|i\/(?:bookmarks|lists\/\d+))\/?$/i;
   const profilePath = /^\/([a-z0-9_]{1,15})(?:\/(?:with_replies|highlights|media|articles))?\/?$/i;
   const profileParts = 'a[href$="/header_photo"],[data-testid="UserName"],img[src*="/profile_banners/"]';
   const header = pageHeader + ',' + timelines;
@@ -31,7 +32,7 @@ function fitMobileNavigation(css, watchBlocks) {
   const compose = composeButton + ',a[href="/compose/post"],a[href="/compose/tweet"]';
   const controls = navigation + ',' + compose;
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
-  const setBlockThread = watchBlocks?.();
+  const setBlockPage = watchBlocks?.();
   let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
   let masthead, layer, events, eventSpace, panel, inset = 0, travel = 0, collapse = 0;
@@ -507,7 +508,7 @@ function fitMobileNavigation(css, watchBlocks) {
     root.toggleAttribute("data-xen-home", route === "home");
     root.toggleAttribute("data-xen-post", route === "post");
     // A sheet can temporarily take the bottom tabs out of the layout.
-    setBlockThread?.(active && (bar || style) && postPath.test(path) ? path : null);
+    setBlockPage?.(active && (bar || style) && (postPath.test(path) || timelinePath.test(path)) ? path : null);
     const headerChanged = fitHeader(bar);
     fitProfile(parts);
     fitReply();

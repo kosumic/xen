@@ -45,6 +45,7 @@ function watchStartup(onReady, onRetry) {
       !card.closest('[aria-busy="true"],[aria-hidden="true"],[inert]') && visible(card));
   }
   const retryLabel = action => /^(?:Retry|Try again)$/i.test((action.innerText ?? action.textContent).trim());
+  const spinner = '[role="progressbar"]';
   function retryButton() {
     if (!onRetry || !/^\/home\/?$/.test(location.pathname) || location.search || location.hash) return;
     for (const action of document.querySelectorAll(main + ' :is(button,[role="button"])')) {
@@ -98,12 +99,16 @@ function watchStartup(onReady, onRetry) {
       const retry = retryButton();
       if (retry) return retry;
       if (any('[role="alert"],[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
+      // An event or an extra header button can arrive while the timeline
+      // is still spinning. Keep cached rows and Reload available then.
+      const loading = any('[role="tablist"]') && any(spinner);
       // Some onboarding screens have a single action with no alert.
       for (const action of document.querySelectorAll(main + ' :is(button,[role="button"])')) {
         if (!action.closest('header,nav,[role="navigation"],[role="banner"],[role="tablist"],' +
             '[role="progressbar"],[aria-busy="true"],[aria-hidden="true"],[inert],[disabled],[aria-disabled="true"],' +
             '[role="tab"],[data-testid="TopNavBar" i],[data-compose-fab],' +
-            '[data-testid="FloatingActionButtons_Tweet_Button"]') && visible(action)) return true;
+            '[data-testid="FloatingActionButtons_Tweet_Button"]') && visible(action) &&
+            (!loading || retryLabel(action))) return true;
       }
       return false;
     }
@@ -117,17 +122,29 @@ function watchStartup(onReady, onRetry) {
     return false;
   }
 
+  // Only an untouched initial Home load can be restarted. A gesture,
+  // navigation, backgrounding or X's own Retry ends eligibility.
+  const idle = new AbortController();
+  const initial = location.href;
+  const cancel = () => idle.abort();
+  for (const event of ["pointerdown", "keydown", "input", "pagehide", "visibilitychange", "popstate"]) {
+    window.addEventListener(event, cancel, {capture: true, signal: idle.signal});
+  }
+  window.navigation?.addEventListener("currententrychange", () => {
+    if (location.href !== initial) cancel();
+  }, {signal: idle.signal});
   let frame, retryHeight = 0;
   const observer = new MutationObserver(() => {
-    if (!frame) frame = requestAnimationFrame(check);
+    if (!frame) frame = requestAnimationFrame(() => check());
   });
-  function check() {
+  function check(recover) {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     const result = ready();
     // Keep the site's actual error and its hit target above the local
     // rows. An empty timeline with Retry is still waiting for live posts.
     if (result instanceof Element) {
+      cancel();
       const top = parseFloat(document.documentElement.style.getPropertyValue("--xen-top")) || 0;
       const height = Math.ceil(result.getBoundingClientRect().bottom - top) + 12;
       if (height !== retryHeight) {
@@ -140,7 +157,18 @@ function watchStartup(onReady, onRetry) {
       retryHeight = 0;
       onRetry(0);
     }
-    if (!result) return;
+    if (!result) {
+      if (typeof recover === "function" && !idle.signal.aborted && !document.hidden && !document.fullscreenElement &&
+          location.href === initial && performance.getEntriesByType("navigation")[0]?.type !== "reload" &&
+          location.pathname === "/home" && !location.search && !location.hash && !scrollY &&
+          navigator.onLine && !document.querySelector('textarea,[contenteditable="true"]') &&
+          (any(spinner) || !document.body.innerText.trim())) {
+        cancel();
+        recover();
+      }
+      return;
+    }
+    cancel();
     window[retryKey]?.();
     observer.disconnect();
     delete window[key];

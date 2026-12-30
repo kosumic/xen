@@ -3,10 +3,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
-<title>Xen reply blocking</title>
+<title>Xen timeline and reply blocking</title>
 <link rel="stylesheet" href="../src/site/navigation.css">
 <style>
-  :root {color-scheme:light dark; font:16px/1.4 system-ui}
+  :root {color-scheme:light dark; font:16px/1.4 system-ui; --xen-top:68px}
   * {box-sizing:border-box}
   body {margin:0}
   a, button {text-decoration:none;color:inherit;font:inherit;background:none;padding:0;border:0}
@@ -64,8 +64,8 @@
       '<div data-testid="tweetText">Local example from @'+handle+'</div>' +
       '<button data-testid="reply">Reply</button></div></article></div></div>';
   }
-  function setup() {
-    go(thread);
+  function setup(path = thread) {
+    go(path);
     if (!tabs.isConnected) document.body.append(tabs);
     feed.innerHTML = post("Original", 202) + post("Commenter", 303) + post("Other", 404, true);
     const reply = feed.children[1];
@@ -85,7 +85,7 @@
     layers.innerHTML = '<div data-testid="sheetDialog"><div role="menuitem">Mute @Commenter</div>' +
       '<div role="menuitem" tabindex="0" data-testid="block">'+text+'</div></div>';
     const item = layers.querySelector('[data-testid="block"]');
-    if (scenario === "Layered menu") {
+    if (scenario === "Layered menu" || scenario === "Timeline post") {
       // The phone site exposes one Block action through two menu containers.
       const wrapper = document.createElement("div");
       wrapper.setAttribute("role", "menu");
@@ -117,6 +117,7 @@
       if (scenario === "Reused row") feed.children[1].outerHTML = post("Different", 405);
       if (scenario === "Changed link") feed.children[1].querySelector("time").closest("a").href = "/Other/status/405";
       if (scenario === "Left post") go("/home");
+      if (scenario === "Opened post") go(thread);
       if (scenario === "Back") window.dispatchEvent(new PopStateEvent("popstate"));
       if (scenario === "Interrupted") document.body.dispatchEvent(new PointerEvent("pointerdown"));
       setTimeout(openPrompt, scenario === "Late prompt" ? 2800 : scenario === "No tabs under menu" ? 130 : 20);
@@ -149,7 +150,6 @@
     let undos = 0;
     const original = alert.querySelector("button");
     original.onclick = () => ++undos;
-    document.documentElement.style.setProperty("--xen-top", "68px");
     layers.append(alert);
     await settle();
     await wait(200);
@@ -220,14 +220,16 @@
     second.remove();
     go(thread);
     await settle();
-    document.documentElement.style.removeProperty("--xen-top");
   }
   try {
     setup();
-    fitMobileNavigation("", watchReplyBlocks);
+    fitMobileNavigation("", watchPostBlocks);
     await settle();
     if (innerWidth >= 512) {
       check(!blocks().length, "wide screens keep ordinary menus");
+      go("/home");
+      await settle();
+      check(!blocks().length, "wide timelines keep ordinary menus");
     } else {
       const eligible = () => blocks().map(b => b.getAttribute("aria-label")).join() === "Block @Commenter,Block @Other";
       check(eligible(), "expected one button per reply, none on the parent or quote");
@@ -245,13 +247,33 @@
       feed.children[1].outerHTML = post("New", 808);
       await settle();
       check(blocks()[0]?.getAttribute("aria-label") === "Block @New", "replace a recycled author");
-      for (const route of ["/home", "/Original", thread+"/photo/1", "/i/chat", "/Other/status/999"]) {
+      for (const route of ["/Original", "/Original/media", thread+"/photo/1", "/i/chat", "/notifications", "/Other/status/999"]) {
         go(route);
         await settle();
         check(!blocks().length, "unexpected block control on " + route);
       }
+      setup("/home");
+      feed.insertAdjacentHTML("beforeend", post("Me", 106) + '<div data-testid="placementTracking">'+post("Ad", 707)+'</div>' +
+        '<aside>'+post("Suggestion", 909)+'</aside>');
+      const timeline = () => blocks().map(b => b.getAttribute("aria-label")).join() ===
+        "Block @Original,Block @Commenter,Block @Other";
+      for (const path of ["/home", "/search?q=local", "/explore", "/i/lists/123", "/i/bookmarks"]) {
+        go(path);
+        await settle();
+        check(timeline(), "only the authors of main timeline posts on " + path);
+      }
+      const first = feed.querySelector("article");
+      first.parentElement.setAttribute("data-href", "/Other/status/202");
+      await settle();
+      check(!first.querySelector('[aria-label^="Block @"]'), "reject conflicting timeline authors");
+      first.parentElement.removeAttribute("data-href");
+      await settle();
+      check(timeline(), "restore the author when the reused row settles");
+      go(thread);
+      await settle();
+      check(eligible(), "remove the original post's icon inside a thread");
       setup();
-      fitMobileNavigation("", watchReplyBlocks);
+      fitMobileNavigation("", watchPostBlocks);
       await settle();
       check(eligible(), "back to the post");
       blocks()[0].click();
@@ -261,7 +283,10 @@
       await wait(120);
       check(actions === "more ", "ordinary More should only open the menu");
       layers.replaceChildren();
-      for (const [name, expected] of [
+      for (const [name, expected, path] of [
+        ["Timeline post", "more selected confirmed ", "/home"],
+        ["Opened post", "more selected ", "/home"],
+        ["Similar name", "more ", "/home"], ["Changed link", "more selected ", "/home"],
         ["Layered menu", "more selected confirmed "], ["One tap", "more selected confirmed "],
         ["No tabs under menu", "more selected confirmed "], ["Two menus", "more "], ["Two Block items", "more "],
         ["Similar name", "more "], ["Already blocked", "more "],
@@ -274,9 +299,9 @@
         actions = "";
         layers.onclick = null;
         layers.replaceChildren();
-        setup();
+        setup(path);
         await settle();
-        const button = blocks()[0];
+        const button = feed.children[1].querySelector('[aria-label="Block @Commenter"]');
         const r = button.getBoundingClientRect(), x = r.x + r.width/2, y = r.y + r.height/2;
         const more = feed.children[1].querySelector('[aria-label="More"]').getBoundingClientRect();
         check(button === document.elementFromPoint(x, y) && more.left - r.right >= 10 && r.height >= 30,
@@ -293,7 +318,7 @@
         }
       }
     }
-    result.textContent = "PASS · " + checks + " reply checks";
+    result.textContent = "PASS · " + checks + " timeline and reply checks";
   } catch (error) {
     result.textContent = "FAIL · " + checks + " · " + error.message;
   }

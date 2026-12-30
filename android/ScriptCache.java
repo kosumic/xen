@@ -1,5 +1,6 @@
 package dev.kosumi.xen;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -16,14 +17,15 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -33,10 +35,8 @@ final class ScriptCache {
     static final String PREFIX = "https://abs.twimg.com/responsive-web/";
     private static final Pattern SCRIPT = Pattern.compile(Pattern.quote(PREFIX)
             + "client-web(?:-legacy)?/(?:i18n/)?[a-zA-Z0-9_~.-]+\\.[a-f0-9]{7,32}\\.js");
-    // Three entry scripts preceded the fan-out into over a hundred chunks on the Pixel.
-    private static final int STARTUP_SCRIPTS = 3;
     private static final int MAX_SCRIPT = 3 * 1024 * 1024;
-    private static final int MAX_TOTAL = 16 * 1024 * 1024;
+    private static final int MAX_TOTAL = 64 * 1024 * 1024;
     private static final long DAY = 86_400_000L;
 
     interface Connect {
@@ -44,15 +44,16 @@ final class ScriptCache {
     }
 
     private final File directory;
+    // HomeScripts provides a single background writer. Readers use complete,
+    // atomically replaced files and never wait for a download.
     private final Executor worker;
     private final BooleanSupplier unmetered;
     private final LongSupplier clock;
     private final Connect connect;
-    private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Load startup;
 
     private static final class Load {
-        final Set<String> scripts = new LinkedHashSet<>();
+        final Set<File> used = new HashSet<>();
         final Set<String> pending = new LinkedHashSet<>();
     }
 
@@ -79,8 +80,7 @@ final class ScriptCache {
                 || !SCRIPT.matcher(url).matches() || !eligible(headers)) return null;
         synchronized (this) {
             if (startup != load) return null;
-            if (load.scripts.size() < STARTUP_SCRIPTS) load.scripts.add(url);
-            else if (!load.scripts.contains(url)) return null;
+            load.used.add(file(url));
         }
         long now = clock.getAsLong();
         Entry hit = read(url, now);
@@ -104,29 +104,28 @@ final class ScriptCache {
         return true;
     }
 
-    // Only the initial Home load can queue work. Never hold the lookup lock during I/O.
+    // Detach the whole Home load, including any late chunks, before queuing
+    // work. A later launch can queue its own batch while this one finishes.
     void ready() {
-        Set<String> scripts;
+        Load load;
         synchronized (this) {
-            if (startup == null) return;
-            scripts = startup.pending;
+            load = startup;
             startup = null;
         }
-        if (scripts.isEmpty() || !refreshing.compareAndSet(false, true)) return;
+        if (load == null || load.pending.isEmpty()) return;
         worker.execute(() -> {
-            try {
-                for (String url : scripts) {
-                    try {
-                        if (!unmetered.getAsBoolean()) break;
-                        long now = clock.getAsLong();
-                        Entry old = read(url, now);
-                        if (old == null || old.due(now)) refresh(url, old);
-                    } catch (IOException | RuntimeException ignored) {
-                        // Keep the previous complete copy and try again on another launch.
-                    }
+            Budget budget = null;
+            for (String url : load.pending) {
+                try {
+                    if (!unmetered.getAsBoolean()) break;
+                    long now = clock.getAsLong();
+                    Entry old = read(url, now);
+                    if (old != null && !old.due(now)) continue;
+                    if (budget == null) budget = new Budget(directory, load.used);
+                    refresh(url, old, budget);
+                } catch (IOException | RuntimeException ignored) {
+                    // One failed download must not prevent saving the rest.
                 }
-            } finally {
-                refreshing.set(false);
             }
         });
     }
@@ -152,7 +151,7 @@ final class ScriptCache {
         }
     }
 
-    private void refresh(String url, Entry old) throws IOException {
+    private void refresh(String url, Entry old, Budget budget) throws IOException {
         // No page data or WebView headers are forwarded. Avoid any process-wide cookie jar.
         if (CookieHandler.getDefault() != null) return;
         HttpURLConnection http = (HttpURLConnection) connect.open(new URL(url));
@@ -171,7 +170,7 @@ final class ScriptCache {
             String etag = http.getHeaderField("ETag");
             if (etag == null) etag = unchanged ? old.etag : "";
             if (lifetime <= 0 || !safeTag(etag) || (origin != null && !"*".equals(origin))) {
-                Files.deleteIfExists(file(url).toPath());
+                budget.remove(file(url));
                 return;
             }
             byte[] bytes;
@@ -183,7 +182,7 @@ final class ScriptCache {
                 bytes = download(http);
                 if (bytes == null) return;
             }
-            store(url, new Entry(clock.getAsLong(), lifetime, etag, bytes));
+            store(url, new Entry(clock.getAsLong(), lifetime, etag, bytes), budget);
         } finally {
             http.disconnect();
         }
@@ -263,7 +262,7 @@ final class ScriptCache {
     }
 
     private Entry read(String url, long now) {
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file(url)))) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file(url))))) {
             long saved = in.readLong();
             long lifetime = in.readLong();
             if (saved > now || lifetime <= 0 || lifetime > 7 * DAY || now - saved >= lifetime) return null;
@@ -281,8 +280,42 @@ final class ScriptCache {
         }
     }
 
-    private void store(String url, Entry entry) throws IOException {
-        Files.createDirectories(directory.toPath());
+    // Count the directory once per batch, not once per script. Prefer the
+    // files Home actually used over obsolete versions, regardless of age.
+    private static final class Budget {
+        private final List<File> unused = new ArrayList<>();
+        private long total;
+
+        Budget(File directory, Set<File> used) throws IOException {
+            Files.createDirectories(directory.toPath());
+            Files.deleteIfExists(new File(directory, ".pending").toPath());
+            File[] files = directory.listFiles();
+            if (files == null) throw new IOException("Cannot list the script cache");
+            for (File file : files) {
+                total += file.length();
+                if (!used.contains(file)) unused.add(file);
+            }
+            unused.sort(Comparator.comparingLong(File::lastModified).reversed());
+        }
+
+        void remove(File file) throws IOException {
+            long length = file.length();
+            if (Files.deleteIfExists(file.toPath())) total -= length;
+        }
+
+        void publish(File pending, File destination) throws IOException {
+            long growth = pending.length() - destination.length();
+            while (total + growth > MAX_TOTAL && !unused.isEmpty()) {
+                remove(unused.remove(unused.size() - 1));
+            }
+            if (total + growth > MAX_TOTAL) return;
+            Files.move(pending.toPath(), destination.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            total += growth;
+        }
+    }
+
+    private void store(String url, Entry entry, Budget budget) throws IOException {
         File destination = file(url);
         File pending = new File(directory, ".pending");
         try {
@@ -294,18 +327,9 @@ final class ScriptCache {
                 out.write(digest(entry.bytes));
                 out.write(entry.bytes);
             }
-            Files.move(pending.toPath(), destination.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            budget.publish(pending, destination);
         } finally {
             Files.deleteIfExists(pending.toPath());
-        }
-        File[] files = directory.listFiles();
-        if (files == null) return;
-        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
-        long total = 0;
-        for (File file : files) {
-            total += file.length();
-            if (total > MAX_TOTAL) Files.deleteIfExists(file.toPath());
         }
     }
 }

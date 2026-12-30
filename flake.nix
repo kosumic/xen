@@ -1,6 +1,7 @@
 {
   description = "Xen Android development shell";
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # Pin the release archive, including its version metadata, on every machine.
+  inputs.nixpkgs.url = "tarball+https://releases.nixos.org/nixos/unstable/nixos-27.05pre1139489.a349d4b3ce42/nixexprs.tar.xz";
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay";
     inputs.nixpkgs.follows = "nixpkgs";

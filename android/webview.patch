@@ -1,0 +1,28 @@
+--- a/com/longbridge/nsh/WebBox.java
++++ b/com/longbridge/nsh/WebBox.java
+@@ -34,2 +34,3 @@
+ import android.webkit.WebViewClient;
++import dev.kosumi.xen.HomeScripts;
+ import java.util.ArrayList;
+@@ -305,2 +306,3 @@
+         try {
++            HomeScripts.install(context);
+             web = new Page(context, mounter.night());
+@@ -323,2 +325,5 @@
+                     mounter.eventMap(id, Native.MESSAGE, new String[] {"data"}, new Object[] {data});
++                    if (data != null && ("xen:ready".equals(data) || data.startsWith("xen:ready:"))) {
++                        HomeScripts.ready(web.getUrl());
++                    }
+                 }
+@@ -329,2 +334,7 @@
+     private final class Client extends WebViewClient {
++        @Override
++        public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
++            return HomeScripts.intercept(request);
++        }
++
+         /**
+@@ -656,2 +666,3 @@
+                 inlineUrl = null;
++                HomeScripts.start((String) source[1]);
+                 web.loadUrl((String) source[1]);

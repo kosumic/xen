@@ -36,13 +36,13 @@
           install -m755 bin/nsh $out/libexec/nsh
           autoPatchelf $out/libexec
           tar -xzf "$android" -C $out/share --strip-components=1
-          makeWrapper $out/libexec/nsh $out/bin/nsh --set NSH_RUNTIME $out/share/runtime
+          makeWrapper $out/libexec/nsh $out/bin/nsh --set-default NSH_RUNTIME $out/share/runtime
         '';
       };
     in {
       packages.${system}.default = nsh;
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ nsh rust pkgs.jdk21_headless ];
+        packages = [ nsh rust pkgs.jdk21_headless pkgs.jq pkgs.patch ];
         JAVA_HOME = "${pkgs.jdk21_headless}/lib/openjdk";
         LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
         shellHook = ''

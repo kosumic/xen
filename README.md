@@ -32,11 +32,17 @@ Xen makes the website’s controls available as soon as they appear. The saved r
 
 If X shows “Something went wrong. Try reloading.” on Home, tap X’s **Retry**. Recent posts can stay visible below the button. If the same error is still visible three seconds after your tap, Xen reloads Home once. Leaving the page or opening a menu cancels that fallback.
 
-When there are no saved posts, a progress line appears after two seconds. If the page keeps loading without a Retry button, **Reload** becomes available after eight seconds and starts a new page request. You can keep reading while X downloads its scripts. [Cold-start measurements](docs/android-reference.md#time-to-live-posts) show how the time to live posts can vary between visits.
+When there are no saved posts, a progress line appears after two seconds. If the page keeps loading without a Retry button, **Reload** becomes available after eight seconds and starts a new page request. You can keep reading while X downloads its scripts. [Cold-start measurements](docs/android-reference.md#home-script-cache-in-xen-0621) show how the time to live posts can vary between visits.
 
 When Android reports that you’re offline, Home opens from the cache and refreshes when you reconnect. If a page load fails, **Try again** retries it and **Close** reveals the error screen.
 
 On upgrade, or when Xen sees posts but can’t identify their links, you may see a read-only picture of Home. The first visit without a cache still needs a connection. To remove cached posts without signing out, clear Xen’s cache in Android settings. You can also scroll to the bottom of the cached list and tap **Clear saved posts** while offline or if loading stalls. Reading Home again can refill it.
+
+### Web scripts
+
+Xen can reuse up to three versioned JavaScript files when opening Home. On a miss, WebView loads the file as usual. After Home is ready on an unmetered network, a background worker downloads missing files and checks older copies directly with `abs.twimg.com` without the website’s credentials. The first visit can therefore download those files twice. A new script URL always goes through WebView first.
+
+The worker checks a saved file after one day or halfway through its lifetime, whichever comes first. A usable copy stays available while the check runs. Files expire at the server’s time limit or seven days, whichever comes first. This separate cache holds up to 16 MiB of public scripts in Xen’s private cache directory. Clearing the app cache in Android removes both scripts and saved posts.
 
 ## Local ad filtering
 
@@ -46,7 +52,7 @@ Xen also hides recognized X Premium offers in the header and sidebar. It keeps c
 
 ## Session privacy
 
-Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an encrypted Home cache. Xen does not import browser sessions, intercept X’s requests or send posts to a filtering service.
+Enter credentials and verification codes only on X’s page. Android WebView manages the site’s cookies, cache and storage inside Xen. The Rust app keeps a start-page preference and an encrypted Home cache. The [Android script cache](android/ScriptCache.java) handles only public, versioned startup scripts. Feed, account, sign-in, chat and media requests stay with the website. Xen does not import browser sessions or send posts to a filtering service.
 
 Xen samples only the foreground WebView at the exact Home URL after scrolling stops. It skips recognized forms, keyboards, dialogs and menus. The cache can include private timeline content, author names, handles, post IDs, timestamps, pictures, visible timeline labels and the small account photo shown on Home. Xen rebuilds each post link from a validated handle and ID, dropping query parameters. The cache stores plain text and still images. It runs no saved page scripts.
 
@@ -71,7 +77,7 @@ cargo test --locked
 "$ANDROID_HOME/platform-tools/adb" -d install -r dist/Xen.apk
 ```
 
-The script builds an ARM64-only APK and signs it with the local Android debug key by default. It passes output and signing options through to `nsh package`.
+The script builds an ARM64-only APK and signs it with the local Android debug key by default. It passes output and signing options through to `nsh package`. Use the script to include the [WebView hooks](android/webview.patch). It compiles a temporary copy of NSH’s Cargo-locked Java sources with the SDK and leaves the originals unchanged. The Nix shell includes `jq` and GNU `patch` for this step.
 
 On NixOS, if the NDK is shared with a separate Android SDK, pass both paths to the shell. For example, with the shared Herdr NDK in the same workspace, run this from the Xen project root.
 
@@ -85,7 +91,7 @@ nix develop -c ./scripts/package-android.sh --out dist
 
 [src/lib.rs](src/lib.rs) registers the app. [src/site](src/site) handles the WebView, Android Back, session recovery, load errors and the local filter.
 
-Run `cargo test --locked` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. They use in-memory storage and need no X account.
+Run `cargo test --locked`, `./scripts/test-script-cache.sh` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. The script cache tests use temporary files and synthetic responses to exercise background refresh, expiry and failure recovery. No X account is needed.
 
 Serve [tests/startup.html](tests/startup.html) and [src/site/ready.js](src/site/ready.js) at their respective paths on localhost to check the automatic switch from cached posts to the live page. The fixture simulates loading, visible and hidden posts, account prompts, sign-in controls and a retry above saved posts.
 

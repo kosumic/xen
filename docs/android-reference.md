@@ -14,7 +14,7 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 
 | Area | Evidence in X | How Xen handles it |
 | --- | --- | --- |
-| Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Restore recent Home posts from an encrypted local cache. Live content still comes from X’s website. Xen saves what was already displayed and does no separate prefetch. |
+| Cold start | A baseline profile, `TimelineLocalDataSourceImpl`, `home-timeline-cache-render`, `home-timeline-cached-ttft` and `home-timeline-api-prefetch` indicate support for loading cached timeline data and prefetching. | Restore recent Home posts from an encrypted local cache and reuse up to three public startup scripts. X’s website makes the live feed request. |
 | Main navigation | `main_activity_app_bar` contains a drawer, an app bar, `BottomBarsContainer` and `MainBadgeableTabLayout`. The Home layout references `main_tabs_height`, which resolves to 56 dp. | Fit recognized X phone tabs into a 56 dp bar. Android Back navigates inside X and leaves the app from Home. |
 | Feed | Home layouts, a refreshable recycler view, a pinned-timeline reorder activity and a new-posts indicator are packaged separately. | X’s page owns scrolling, refresh, timeline selection and ordering. Xen rechecks rows that the page inserts or reuses. |
 | Promotions | Separate resources exist for promoted posts, promoted trends, ad badges, video ad controls and Premium offers. `home_nav_upsell_premium` inflates an `UpsellButtonView`. Creator subscriptions have separate controls. | Hide detected promotional rows and X signup offers locally. Keep creator subscription buttons, shared links, purchase dialogs and ordinary posts. A video ad embedded in media can still play. |
@@ -22,6 +22,44 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Media | An immersive player, a docked-media browser and `AVPlaybackService` support several playback surfaces. | Play inline videos muted through WebView, with a countdown and a speaker to control sound. Xen has no independent background player or offline video library. |
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
+
+## Home script cache in Xen 0.6.21
+
+On a signed-in Pixel 9 Pro, the first three public scripts totaled 2.66 MiB after decompression. On three repeat cold launches, [Xen’s Android cache](../android/ScriptCache.java) served all nine requests from disk. The table measures disk reads from the first eligible request to the last of the three responses, document readiness from the start of navigation to `DOMContentLoaded`, and live posts from process start.
+
+| Launch | All three scripts served | Document ready | Feed request duration | Live posts revealed |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 10 ms | 0.63 s | 2.17 s | 5.07 s |
+| 2 | 5 ms | 0.59 s | 3.67 s | 7.98 s |
+| 3 | 3 ms | 0.59 s | 3.18 s | 7.44 s |
+
+The temporary timing build also tried a fourth, smaller script whose version varied between launches. The release limits reuse to the first three distinct eligible URLs. The initial launch after installation had an empty script cache and took 37.67 seconds to reveal live posts. The worker saved all three files in the next 4.40 seconds. The median time to live posts on repeat launches was 7.44 seconds, compared with 4.83 seconds in the earlier runs below. Network conditions and X’s responses varied between sessions. These measurements confirm script reuse, but do not establish a speedup for live posts.
+
+An Android 16 emulator loaded a local Home page through a service worker. Three pairs of cold launches used three scripts per page and a 900 ms network delay for each script. From the local server receiving the Home request to receiving the feed request, the median interval fell from 963 ms to 83 ms. With the files saved, all three launches requested the feed and made zero requests to the script server. Two of those launches still took longer overall because of delays before the server received the Home request.
+
+In a separate check, the page used a saved script and displayed the test feed in 200 ms. The background worker then sent a conditional request for the script. The server delayed its reply for 4.2 seconds. The next launch used the updated version.
+
+## Home startup in Xen 0.6.20
+
+On a signed-in Pixel 9 Pro, the median cold start took **0.29 seconds to prepare saved posts** and **4.83 seconds to reveal live posts**. Seven launches started a new process with the existing WebView and Home caches intact. Three launches immediately after replacing the APK were measured separately. Those took 6.11, 11.31 and 7.17 seconds to reveal live posts.
+
+Times below are seconds since Android started the process. Temporary builds recorded timing and resource counters. The first saved row reached layout at 0.28–0.33 seconds in the four ordinary launches that measured it. The probes did not measure when the display presented the first frame.
+
+| Launch | Saved rows ready | Home document received | Feed request started | Feed response ended | Live posts revealed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.35 | 0.37 | — | — | 3.59 |
+| 2 | 0.31 | 0.35 | 1.88 | 2.57 | 3.32 |
+| 3 | 0.29 | 0.35 | 1.76 | 3.15 | 4.83 |
+| 4 | 0.31 | 0.39 | 1.85 | 2.54 | 3.80 |
+| 5 | 0.29 | 0.34 | 4.31 | 5.29 | 6.32 |
+| 6 | 0.23 | 0.35 | 6.16 | 6.82 | 7.61 |
+| 7 | 0.29 | 0.43 | 3.78 | 4.46 | 5.64 |
+
+WebView timings are aligned to the process clock at the first ready message. The first build missed the feed request when the resource timing buffer emptied. Later runs collected completed requests with a performance observer. The median request lasted 0.69 seconds across those six runs. From the first article observed in the page to [Xen dismissing the saved rows](../src/site/mod.rs) took 8–15 milliseconds. The [startup observer](../src/site/ready.js) can respond between the one-second backup checks.
+
+The longest waits often came **before X requested the feed**. For example, the feed requests in runs 4 and 7 each took about 0.69 seconds, but X started the latter 1.93 seconds later. In runs 5–7, an early script from X’s static asset host took 2.61–2.70 seconds. WebView had already started fetching it 11–31 milliseconds before Xen’s first page script ran. Adding a preload at that point would be late. Run 2 revealed live posts while another large script was still loading, so some downloads can overlap a usable feed.
+
+Returning from the launcher after Home or Android Back reused the running page in 44 and 35 milliseconds respectively. These are Android activity timings for resuming existing content. They measure a different operation from refreshing the feed.
 
 ## Chat tabs and the profile drawer in Xen 0.6.20
 

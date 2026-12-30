@@ -9,8 +9,16 @@ for arg in "$@"; do
       echo "Xen builds only for arm64-v8a. Omit --abi." >&2
       exit 2
       ;;
+    --offline) export CARGO_NET_OFFLINE=true ;;
   esac
 done
+
+# Use the Java sources of the same Cargo-locked NSH version as libnsh.so.
+# NSH takes just classes.dex from this runtime and signs the whole APK itself.
+NSH_RUNTIME=$(mktemp -d)
+export NSH_RUNTIME
+trap 'rm -rf -- "$NSH_RUNTIME"' EXIT
+./scripts/android-runtime.sh "$NSH_RUNTIME"
 
 # NSH copies the runtime's permissions along with its dex. A Nix runtime
 # leaves this generated copy read-only, which breaks the next package build.

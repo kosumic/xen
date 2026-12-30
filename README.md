@@ -93,11 +93,21 @@ ANDROID_NDK_HOME="$PWD/../.android-sdk-herdr/ndk/27.1.12297006" \
 nix develop -c ./scripts/package-android.sh --out dist
 ```
 
+## CI and Android releases
+
+[CI](.github/workflows/ci.yml) runs on pushes and pull requests. It checks JavaScript and shell syntax, app and runtime versions, Rust formatting, host and Android Clippy, Rust tests, Java cache tests, Native Shell configuration and locked Rust dependencies. Dependabot checks Cargo and GitHub Actions weekly. Dependency Review runs on relevant pull requests, and CodeQL checks JavaScript.
+
+On `master`, CI also builds an ARM64 test APK with [Xen’s packaging script](scripts/package-android.sh), verifies the package, version, build number, ABI, alignment and signature, and keeps the APK and SHA-256 checksum for 14 days. The runner uses a temporary test key. [Android requires a compatible signing key for updates](https://developer.android.com/studio/publish/app-signing). Switching from a local debug build to the release key can require uninstalling Xen, which clears local data.
+
+To prepare a release, update the version in `Cargo.toml`, `Cargo.lock` and `nsh.json`, and increment `build` in `nsh.json`. In **Actions → Release Android APK**, choose `master` and enter the matching unused tag, such as `v0.6.27`. Leave **publish** off for a signing rehearsal. Enabling it creates a GitHub release at the tested commit with `Xen-arm64.apk` and `Xen-arm64.apk.sha256`. The [release workflow](.github/workflows/release.yml) rejects existing tags.
+
+The `android-release` environment allows only `master`. Its signing step reads `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`. Set `ANDROID_KEY_PASSWORD` only if the key has a separate password. The signed APK must match the [release certificate SHA-256](android/release-certificate.sha256). Keep the keystore and its password backed up outside the repository.
+
 ## Development
 
 [src/lib.rs](src/lib.rs) registers the app. [src/site](src/site) handles the WebView, Android Back, session recovery, load errors and the local filter.
 
-Run `cargo test --locked`, `./scripts/test-script-cache.sh` and `nsh check` in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. The script cache tests use temporary files and synthetic responses to exercise background refresh, expiry and failure recovery. No X account is needed.
+Run `nix develop -c ./scripts/check.sh` with the Android NDK configured to reproduce the version, lint, test and Native Shell checks. You can also run `cargo test --locked`, `./scripts/test-script-cache.sh` and `nsh check` individually in the development shell. The headless tests cover layout, keyboard resizing, preview dismissal, delayed startup, sign-in redirects, session upgrades, offline recovery and sign-out. The script cache tests use temporary files and synthetic responses to exercise background refresh, expiry and failure recovery. No X account is needed.
 
 Serve [tests/startup.html](tests/startup.html) and [src/site/ready.js](src/site/ready.js) at their respective paths on localhost to check the automatic switch from cached posts to the live page. The fixture simulates loading, visible and hidden posts, account prompts, sign-in controls and a retry above saved posts.
 

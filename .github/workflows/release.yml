@@ -1,0 +1,84 @@
+name: Release Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New tag matching the app version (for example, v0.6.27)
+        required: true
+        type: string
+      publish:
+        description: Publish the signed APK on GitHub. Leave off to verify signing only.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xen-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ inputs.tag }}
+
+  publish:
+    name: Sign and publish Xen
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Require a new tag for this version
+        run: |
+          test "$RELEASE_TAG" = "v$(jq -er .version nsh.json)"
+          existing=$(git ls-remote --refs origin "refs/tags/$RELEASE_TAG")
+          if [[ -n "$existing" ]]; then
+            echo "Refusing to replace existing tag $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+      - name: Download the APK tested in this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: xen-arm64-apk
+          path: dist
+
+      - name: Verify the input before signing
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          (cd dist && sha256sum -c Xen.apk.sha256)
+          ./scripts/verify-apk.sh dist/Xen.apk
+
+      - name: Sign with the persistent release key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./scripts/sign-release.sh dist/Xen.apk dist/Xen-arm64.apk
+
+      - name: Check the signed release and generate its checksum
+        run: |
+          ./scripts/verify-apk.sh dist/Xen-arm64.apk
+          (cd dist && sha256sum Xen-arm64.apk > Xen-arm64.apk.sha256)
+
+      - name: Create the GitHub release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/Xen-arm64.apk dist/Xen-arm64.apk.sha256 \
+            --target "$GITHUB_SHA" --title "Xen $RELEASE_TAG" --generate-notes

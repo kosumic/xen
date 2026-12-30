@@ -1,0 +1,39 @@
+name: Set up Xen's Android toolchain
+description: Cache the pinned Nix shell and install the Android SDK and NDK.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Nix
+      uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      with:
+        extra_nix_config: |
+          experimental-features = nix-command flakes
+          keep-env-derivations = true
+          keep-outputs = true
+
+    - name: Restore Nix tools
+      id: nix-cache
+      uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+      with:
+        primary-key: xen-nix-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', '.github/actions/setup-android-nix/action.yml') }}
+
+    - name: Prepare the pinned development shell
+      shell: bash
+      run: nix develop --no-update-lock-file .#default --profile "$RUNNER_TEMP/xen-nix" -c true
+
+    # Save before compiling. The profile keeps the shell's dependencies reachable during GC.
+    - name: Save Nix tools
+      if: github.ref == 'refs/heads/master' && steps.nix-cache.outputs.hit-primary-key != 'true'
+      uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+      with:
+        primary-key: ${{ steps.nix-cache.outputs.primary-key }}
+        gc-max-store-size-linux: 0
+
+    - name: Install Android tools
+      shell: bash
+      run: |
+        ndk=27.1.12297006
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          "platforms;android-36" "build-tools;36.0.0" "ndk;$ndk"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"

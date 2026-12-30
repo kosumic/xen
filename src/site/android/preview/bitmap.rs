@@ -116,9 +116,10 @@ pub(super) fn encode_still(env: &mut JNIEnv<'_>, still: &Still) -> Result<Option
     if bytes.len() != (w * h * 4) as usize {
         return Ok(None);
     }
-    let colors: Vec<_> = bytes
-        .chunks_exact(4)
-        .map(|p| i32::from_be_bytes([255, p[0], p[1], p[2]]))
+    let (rgba, _) = bytes.as_chunks::<4>();
+    let colors: Vec<_> = rgba
+        .iter()
+        .map(|&[r, g, b, _]| i32::from_be_bytes([255, r, g, b]))
         .collect();
     let pixels = env.new_int_array(w * h)?;
     env.set_int_array_region(&pixels, 0, &colors)?;

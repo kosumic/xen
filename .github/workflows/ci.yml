@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xen-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check Xen
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=3 -Xmx1536m
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Validate release input
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/master || "$RELEASE_TAG" != "v$(jq -er .version nsh.json)" ]]; then
+            echo "Releases must run on master with a tag matching the version in nsh.json" >&2
+            exit 1
+          fi
+
+      - uses: ./.github/actions/setup-android-nix
+
+      - name: Restore Cargo dependencies and compiler output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: xen-cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.lock', 'Cargo.toml', '.github/actions/setup-android-nix/action.yml') }}
+
+      - name: Set up Node for syntax checks
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Check JavaScript and shell syntax
+        run: |
+          for file in src/site/*.js; do node --check "$file"; done
+          for file in scripts/*.sh; do bash -n "$file"; done
+
+      - name: Check formatting, Rust, Java and Native Shell
+        run: nix develop --no-update-lock-file .#default -c ./scripts/check.sh
+
+      - name: Install Cargo audit
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-audit@0.22.2
+          fallback: none
+
+      - name: Audit locked dependencies for ARM64
+        run: cargo audit --file Cargo.lock --target-arch aarch64
+
+      - name: Build and verify ARM64 APK
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        run: |
+          nix develop --no-update-lock-file .#default -c ./scripts/package-android.sh --out "$PWD/dist"
+          git diff --exit-code -- Cargo.lock flake.lock
+          ./scripts/verify-apk.sh dist/Xen.apk
+          (cd dist && sha256sum Xen.apk > Xen.apk.sha256)
+
+      - name: Upload test APK and checksum
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: xen-arm64-apk
+          path: |
+            dist/Xen.apk
+            dist/Xen.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

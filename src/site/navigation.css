@@ -72,8 +72,21 @@
    the row there as both slide over the pull-to-refresh indicator. */
 :root[data-xen-home] [data-xen-events] {
   top: 100% !important;
+}
+:root[data-xen-home] [data-xen-events="live"] {
   background: color-mix(in srgb, var(--xen-surface) 72%, transparent);
   backdrop-filter: blur(14px);
+}
+/* Keep the inner layout measurable so a new event can take its place. */
+:root[data-xen-home] [data-xen-events="empty"] {
+  clip-path: inset(100%) !important;
+  pointer-events: none !important;
+}
+:root[data-xen-home] [data-xen-event-space] {
+  box-sizing: border-box !important;
+  max-height: var(--xen-selector-height) !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
 }
 :root[data-xen-home] [data-xen-events] > div > div:has(nav) {
   transform: none !important;

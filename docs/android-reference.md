@@ -23,6 +23,12 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Empty live events on Home in Xen 0.6.19
+
+The dark band under the timeline selector in the Pixel screenshot was about 140 pixels tall. A 62 dp event row at the same display density reproduced it in Android WebView. When X hid the event but kept its container, Xen still blurred the first post and the container intercepted taps.
+
+The [Home header](../src/site/navigation.js) now reserves that space only while the row contains visible text or media. The [navigation checks](../tests/navigation.html) cover events disappearing and returning, including a carousel that keeps its accessibility label. With the row empty, the timeline starts directly under the selector and the pull-to-refresh arrow stays hidden at rest.
+
 ## Cold starts and post detail in Xen 0.6.18
 
 Xen initially places saved posts under local Home controls. As soon as X mounts its header and tabs, the website handles those controls while the same saved list remains scrollable. On a signed-in Pixel cold start, the first sample at one second showed cached content. At three seconds the website’s header and tabs were present. Around five seconds in, live posts replaced the cached rows. These measurements describe one launch. They depend on X’s response time and the WebView cache.

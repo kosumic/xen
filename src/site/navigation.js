@@ -28,7 +28,7 @@ function fitMobileNavigation(css) {
   const primary = 'main,[role="main"],[data-testid="primaryColumn"]';
   let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
-  let masthead, layer, events, panel, inset = 0, travel = 0, collapse = 0;
+  let masthead, layer, events, eventSpace, panel, inset = 0, travel = 0, collapse = 0;
   let reply, replyTarget;
   let profile;
   const marks = [];
@@ -111,18 +111,70 @@ function fitMobileNavigation(css) {
     layer?.style.setProperty("--xen-collapse", collapse + "px");
   }
 
+  // X keeps a fixed-height carousel mounted when the last event goes
+  // away. Check its contents relative to the strip, not the viewport.
+  // An occupied strip must stay attached while the header is offscreen.
+  function hasEvent(box) {
+    for (const list of events.querySelectorAll(navigation)) {
+      // The navigation label and carousel controls can survive every card.
+      const content = document.createTreeWalker(list, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      while (content.nextNode()) {
+        const node = content.currentNode;
+        const text = node.nodeType === Node.TEXT_NODE;
+        if (text ? !node.data.trim() : !node.matches("img,video")) continue;
+        const item = text ? node.parentElement : node;
+        if (item.closest('[hidden],[inert],[aria-hidden="true"]') ||
+            (item.checkVisibility && !item.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}))) continue;
+        const r = item.getBoundingClientRect();
+        if (Math.min(box.right, r.right) - Math.max(box.left, r.left) > 1 &&
+            Math.min(box.bottom, r.bottom) - Math.max(box.top, r.top) > 1 &&
+            getComputedStyle(item).visibility === "visible") return true;
+      }
+    }
+    return false;
+  }
+
+  function sizeEvents(height) {
+    const box = events?.getBoundingClientRect();
+    const empty = box && !hasEvent(box);
+    const state = empty ? "empty" : "live";
+    if (events && events.getAttribute("data-xen-events") !== state) events.setAttribute("data-xen-events", state);
+    // The matching in-flow header can outlive its event, exposing the
+    // refresh arrow. X can update its height before or after hiding the row.
+    const space = empty && (eventSpace?.isConnected && !eventSpace.querySelector(actions) ? eventSpace :
+      Array.from(document.querySelectorAll('header,[role="banner"]')).find(node => {
+        if (node.contains(masthead) || node.closest(outside) || node.querySelector(actions) ||
+            !/^(relative|static)$/.test(getComputedStyle(node).position)) return false;
+        const r = node.getBoundingClientRect();
+        return r.width >= innerWidth * .9 &&
+          (Math.abs(r.height - height) < 3 || Math.abs(r.height - height - box.height) < 3);
+      }));
+    if (eventSpace && eventSpace !== space) {
+      eventSpace.removeAttribute("data-xen-event-space");
+      eventSpace.style.removeProperty("--xen-selector-height");
+    }
+    if (space && space !== eventSpace) space.setAttribute("data-xen-event-space", "");
+    if (space) space.style.setProperty("--xen-selector-height", height + "px");
+    eventSpace = space;
+    return box && !empty ? box.height : 0;
+  }
+
   function measureHeader() {
+    const height = masthead?.getBoundingClientRect().height || 0;
+    const extra = sizeEvents(height);
     if (!masthead) return;
     const hidden = travel && collapse === travel;
-    travel = inset + masthead.getBoundingClientRect().height + (events?.getBoundingClientRect().height || 0);
+    travel = inset + height + extra;
     if (profile) measureProfile();
     moveHeader(hidden ? travel : collapse);
   }
-  const headerSize = new ResizeObserver(() => {
+  function resizeHeader() {
     const previous = travel;
     measureHeader();
     if (masthead && route === "home" && travel !== previous) reportTabs();
-  });
+  }
+  const headerSize = new ResizeObserver(resizeHeader);
+  const eventChanges = new MutationObserver(resizeHeader);
 
   function setTop(top) {
     if (inset === top) return;
@@ -239,7 +291,8 @@ function fitMobileNavigation(css) {
               getComputedStyle(parent).position !== "fixed") continue;
           host = parent;
           const sibling = node.nextElementSibling;
-          if (route === "home" && sibling?.querySelector(navigation) && getComputedStyle(sibling).position === "absolute") row = sibling;
+          if (route === "home" && sibling && (sibling === events || sibling.querySelector(navigation)) &&
+              getComputedStyle(sibling).position === "absolute") row = sibling;
         }
         next = node;
         break;
@@ -248,6 +301,9 @@ function fitMobileNavigation(css) {
     const overlay = next && Array.from(document.querySelectorAll(panels)).find(visiblePanel);
     if (next === masthead && layer === host && events === row && panel === overlay) return false;
     headerSize.disconnect();
+    eventChanges.disconnect();
+    events?.removeEventListener("transitionend", resizeHeader);
+    events?.removeEventListener("animationend", resizeHeader);
     masthead?.removeAttribute("data-xen-header");
     events?.removeAttribute("data-xen-events");
     layer?.removeAttribute("data-xen-stack");
@@ -262,9 +318,13 @@ function fitMobileNavigation(css) {
       if (events) {
         events.setAttribute("data-xen-events", "");
         headerSize.observe(events);
+        eventChanges.observe(events, {subtree: true, childList: true, characterData: true,
+          attributeFilter: ["class", "style", "aria-hidden", "inert", "hidden"]});
+        events.addEventListener("transitionend", resizeHeader);
+        events.addEventListener("animationend", resizeHeader);
       }
-      measureHeader();
     }
+    measureHeader();
     panel = overlay;
     if (!masthead || panel) setTop(0);
     return true;

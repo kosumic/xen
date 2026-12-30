@@ -375,6 +375,62 @@
         scrollTo(0, 0);
         await settle(raised);
         check(aligned(), "the live row should return below the tabs");
+
+        // X can empty the carousel while leaving its clipped, fixed-height
+        // wrappers and a refresh indicator in the document.
+        const carousel = live.querySelector("nav");
+        const event = carousel.querySelector("button");
+        const feedExposed = () => {
+          const y = rect(toolbar).bottom + 18;
+          return near(rect(main).top, rect(toolbar).bottom) &&
+            main.contains(document.elementFromPoint(width() / 2, y)) &&
+            tapped(toolbar.querySelector('[role="tab"]')) && !tapped(arrow);
+        };
+        event.remove();
+        await settle(feedExposed);
+        check(feedExposed(), "an empty event row covered the first post or exposed the refresh arrow");
+        carousel.setAttribute("aria-label", "Live events");
+        carousel.style.height = "62px";
+        await settle();
+        check(feedExposed(), "a carousel label reserved space for an event with no content");
+        event.style.display = "none";
+        carousel.append(event);
+        await settle();
+        check(feedExposed(), "a hidden event restored the empty row");
+        event.style.display = "";
+        await settle(aligned);
+        check(aligned(), "a new event did not regain its space and tap target");
+        // The event can also disappear without any children changing.
+        spacer.style.height = "116px";
+        carousel.style.opacity = "0";
+        await settle(feedExposed);
+        check(feedExposed(), "an invisible carousel intercepted the first post");
+        spacer.style.height = "178px";
+        await settle();
+        check(feedExposed(), "a late placeholder resize exposed the idle arrow");
+        scrollTo(0, 320);
+        await settle(lowered);
+        scrollTo(0, 280);
+        await settle(raised);
+        check(near(rect(toolbar).bottom, 40), "an empty strip delayed the toolbar on reversal");
+        scrollTo(0, 0);
+        await settle(feedExposed);
+        carousel.style.opacity = "";
+        await settle(aligned);
+        check(aligned(), "showing the same event again left it underneath the selector");
+        carousel.style.transform = "translateY(-100%)";
+        await settle(feedExposed);
+        check(feedExposed(), "a carousel clipped above the selector left an empty band");
+        carousel.style.transform = "";
+        await settle(aligned);
+        check(aligned(), "a returning event stayed hidden after the carousel moved back");
+        const slot = carousel.parentElement;
+        carousel.remove();
+        await settle(feedExposed);
+        check(feedExposed(), "removing the whole carousel left its background over the first post");
+        slot.append(carousel);
+        await settle(aligned);
+        check(aligned(), "replacing the carousel lost the live event");
         live.remove();
         arrow.remove();
         spacer.removeAttribute("style");

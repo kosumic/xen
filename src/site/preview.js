@@ -130,7 +130,7 @@ function sampleHome(withPixels = false) {
   // Capture a whole row only when all of it belongs to a single visible
   // post. Never bake sticky controls, another post or a drawer into it.
   const fixed = Array.from(document.querySelectorAll(
-    "[data-xen-header],[data-xen-events],[data-xen-tabs],[data-xen-plus]"
+    '[data-xen-header],[data-xen-events="live"],[data-xen-tabs],[data-xen-plus]'
   )).filter(visible).map(node => node.getBoundingClientRect());
   // Reuse the icon shapes and unread dots only for the standard five
   // destinations. Actual native buttons still own each hit area.

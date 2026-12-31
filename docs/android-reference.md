@@ -23,6 +23,96 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Cached Home with screenshots enabled
+
+Xen now allows screenshots throughout startup and sign-in. After an in-place update on the emulator, a screenshot showed the empty sign-in form. The original APK hid the window. See [session privacy](../README.md#session-privacy) for what can appear in captures.
+
+[Xen reads the encrypted cache](../src/site/mod.rs) while building the first WebView. [The saved feed](../src/site/preview.rs) lays out enough posts to fill the screen, then adds the rest. [Image loading](../src/site/android/preview/bitmap.rs) keeps JPEGs compressed until their rows appear. A complete post image already includes the avatar and any static photo.
+
+Two temporary ARM64 builds ran on the same Android 16 emulator with WebView 133. Both saved generated posts through Xen’s encrypted cache. The two thumbnail feeds contained four posts or 30 posts. The larger one repeated the four posts with distinct IDs. A third feed kept the first three of 30 posts as complete images. A local page waited two seconds to respond and supplied no live posts. Launch order alternated between pairs. Android reported a cold start every time.
+
+| Median with recording off | Original 0.6.28 | Updated | Updated faster |
+| --- | ---: | ---: | ---: |
+| Launch to cached frame, 4 posts | 2.76 s | 2.57 s | 12 of 16 |
+| Launch to cached frame, 30 posts | 2.75 s | 2.84 s | 7 of 16 |
+| Launch to cached frame, 30 posts with complete images | 3.05 s | 1.59 s | 6 of 8 |
+| App view to cached frame, 4 posts | 1.79 s | 1.05 s | 12 of 16 |
+| App view to cached frame, 30 posts | 1.83 s | 1.31 s | 11 of 16 |
+| App view to cached frame, 30 posts with complete images | 1.39 s | 0.68 s | 6 of 8 |
+| App view to start of read, 30 posts | 115 ms | 28.5 ms | 14 of 16 |
+| Read to data ready for layout, 30 posts | 92.5 ms | 59.5 ms | 11 of 16 |
+| Read to data ready, 30 posts with complete images | 163.5 ms | 62.5 ms | 8 of 8 |
+
+Launch starts at the on-device command. App view creation starts at Xen’s Rust root, after Android and the runtime have already done some work. The cached frame is the first frame submitted to Android with a visible saved row in the layout. The screen can present it later. Images can finish decoding after the feed data is ready.
+
+In a separate 30-post trace with thumbnails, the first cached frame used 127 UI nodes and 382 layout calculations, down from 297 and 802. With complete images, the first frame used 43 nodes and 51 layout calculations, down from 273 and 690. Process startup and host load varied widely on this x86-64 emulator running ARM code. Less layout work did not guarantee a faster launch.
+
+| Median with recording on, 30 posts | Original 0.6.28 | Updated | Updated faster |
+| --- | ---: | ---: | ---: |
+| Launch to recorded post text | 3.25 s | 3.68 s | 2 of 6 |
+| Launch to recorded photo | 3.25 s | 3.73 s | 2 of 6 |
+| Data ready to frame submission | 0.77 s | 1.64 s | 1 of 6 |
+| Frame submission to recorded text | 1533.5 ms | 12.3 ms | 6 of 6 |
+| Launch to recorded text in a complete image | 4.99 s | 2.34 s | 5 of 6 |
+| Launch to recorded photo in a complete image | 4.99 s | 2.34 s | 5 of 6 |
+| Frame submission to recorded text in a complete image | 1305.5 ms | 39 ms | 6 of 6 |
+
+With recording off, the same 30-post thumbnail feed took a median 1.52 s from data ready to frame submission in the original build and 0.94 s in the update. The recorded runs reversed that result.
+
+The recording check matched the first post’s text and photo against the settled image across two consecutive frames. Two original-build launches outlasted an initial 10-second window. The 12 pairs above used fresh 20-second recordings. Android could hide the old window from the recorder while a person could already see the feed. These tests cannot predict live X response times or launch times on a phone.
+
+A separate check showed that WebView’s software snapshot could flatten text above a playing video. [Isolating Home videos](../src/site/navigation.css) preserved the caption, video still and counts after saving and reopening both a generated MP4 and a canvas stream. Previously saved images can retain the old appearance until refreshed.
+
+## Cold launch, posts and video in Xen 0.6.28 and X 12.54.3
+
+Xen displayed its first Android window sooner in five of six signed-out pairs. Official X reached the enabled **Continue with phone** button sooner in all six. A public video link also led to sign-in. X temporarily limited sign-in on the emulator, so the two-app comparison ends at the welcome screen.
+
+| Signed-out cold launch, median of six | Xen 0.6.28 | Official X 12.54.3-prod.01 |
+| --- | ---: | ---: |
+| Android first window | 443 ms | 597 ms |
+| Enabled sign-in button detected | 6.15 s | 2.98 s |
+
+The apps shared a fresh guest profile on an Android 16 emulator. Both had run before. Each pair alternated which app launched first. Force-stopping the app kept its disk cache, and Android reported `COLD` for all 12 starts. First window uses `am start -W` TotalTime. Button timing starts at the on-device launch command. The median interval between UI Automator’s last miss and first detection was 108 ms for Xen and 911 ms for X. In every pair, X’s button was detected before Xen’s last miss.
+
+### Signed-in Xen
+
+Across six cold starts, Android reported a median **0.51 s** to the first window. From the on-device launch command, the screen recordings first showed saved posts at **3.04 s** (2.22–6.67 s) and the live header and first row at **5.60 s** (3.84–9.83 s). The emulator restarted before the sixth completed run, so the warm-up was repeated.
+
+**The recording cannot tell us when the user first saw saved posts.** The tested 0.6.28 build applied Android’s [`FLAG_SECURE`](https://developer.android.com/security/fraud-prevention/activities#flag_secure) to the whole window during startup in case Home redirected to sign-in. It restored the saved feed alongside WebView startup. On a successful Home launch, protection stayed on until WebView reported that the document had loaded. A person could see the native feed while the recording was still blank.
+
+| From tap to visible result in Xen | First visit | Median of six repeats | Repeat range |
+| --- | ---: | ---: | ---: |
+| Post text in detail | 1.85 s | 0.72 s | 0.48–4.53 s |
+| Video moving in that post | 3.88 s | 1.75 s | 1.11–5.29 s |
+| Fullscreen still image after tapping a playing clip | 2.87 s | 0.43 s | 0.35–1.05 s |
+| Motion in the fullscreen player | 5.29 s | 1.96 s | 1.50–2.73 s |
+
+The first two rows start with a tap on the same post’s text in For You. The last two use a second clip. On that clip, tapping **Play** in the feed took 0.56 s to show motion in one observation. Resuming the buffered clip in fullscreen took a median of 95 ms across six taps. The median wait between the fullscreen still and moving video was 1.51 s on repeat opens.
+
+Tap timing starts when Android finishes injecting the tap. The motion check used changes inside the video, away from controls and the central spinner, in at least three frames within half a second. A stricter check at the full recording resolution gave a repeat median of 1.98 s for fullscreen playback. These timings include capture overhead and vary with host load and the network. Both apps used ARM64 translation on the same x86-64 emulator with four virtual CPUs, 4 GiB RAM, a 960 × 2142 display at 360 dpi, dark mode and 1.3× font scale. Xen used Android WebView 133.
+
+### Why a cached launch can look slow
+
+A temporary 0.6.28 build saved synthetic posts through [Xen’s encrypted Home cache](../src/site/android/preview.rs). On a fresh emulator with the same configuration, six pairs of cold starts alternated which launch received a local Home document immediately and which waited two seconds. The test page showed no live posts. Android’s [frame commit callback](https://developer.android.com/reference/android/view/ViewTreeObserver#registerFrameCommitCallback(java.lang.Runnable)) timed the first frame submitted with a visible cached row in the layout. The display can present it later.
+
+| Median of six launches per condition | Immediate response | Response delayed 2 s |
+| --- | ---: | ---: |
+| Time spent reading, decrypting and decoding the saved feed | 44 ms | 39 ms |
+| Launch command to cached frame submission | 3.12 s | 3.06 s |
+| Launch command to first recorded post text | 3.18 s | 4.66 s |
+| Gap between submission and recording, measured within each run | 83 ms | 1.58 s |
+
+Across these 12 launches, the median cache work took **39 ms**. The third pair illustrates how two recordings near three seconds can have different causes. All four intervals below are consecutive, in milliseconds.
+
+| Third pair | Launch to cache read | Read, decrypt and decode | Decode to frame submission | Submission to recording | Total to recorded text |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 906 | 50 | 1,987 | 90 | 3,033 |
+| Delayed 2 s | 744 | 40 | 773 | 1,580 | 3,137 |
+
+The first interval includes starting the process, creating the app and enabling screenshot protection. The third includes building and drawing the native feed while WebView starts. In all 12 runs the recording showed text 27–72 ms after Xen lifted protection. The original signed-in recordings have no internal frame timestamps, so the size of that gap is unknown for those launches.
+
+Two more checks ran without recording. The median time to submit a cached frame was 1.21 s offline, where Xen skips WebView, and 3.85 s online with the local document, six launches each. Startup time varied even before the cache read began. To check WebView’s role separately, another temporary build kept networking on and alternated startup order across six pairs. Waiting for the cached frame before starting WebView improved the cached time in three pairs and delayed the document request in all six. The median time to submit the row was 1.38 s with concurrent startup and 1.60 s with WebView deferred. These synthetic tests cannot predict the time to live posts on X.
+
 ## Home script cache in Xen 0.6.27
 
 [Xen’s script cache](../android/ScriptCache.java) now looks up every eligible public script requested during Home startup. This includes the smaller files X requests after its entry scripts. The cache keeps its existing files on upgrade and matches each URL exactly. The background worker checks for an unmetered connection before each download. It uses a 64 MiB disk budget and removes older files unused by the current launch first.

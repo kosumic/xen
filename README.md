@@ -28,7 +28,7 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 
 Read Home normally to fill the cache. When you pause scrolling, Xen saves up to 30 recent posts from the last recognized Home tab, with the last screen of posts first. It can also save your account picture, the timeline labels, bottom tab icons, author pictures, photos and a still frame from a visible video. It makes no separate requests for media or posts.
 
-Complete posts can keep their last displayed layout, including line breaks, badges and counts. Xen fits older or partly visible posts to the current screen using saved text and thumbnails. It also does this after you change the display size, theme or text scale. Media that wasn't visible or couldn't be captured may appear as a label.
+Xen reads the saved feed while it opens the live page. It lays out enough posts to fill the screen first, then adds the rest. Complete posts can keep their last displayed layout, including line breaks, badges and counts. Xen fits older or partly visible posts to the current screen using saved text and thumbnails. It also does this after you change the display size, theme or text scale. Media that wasn't visible or couldn't be captured may appear as a label.
 
 Saved posts appear between Home’s timeline selector and bottom tabs. Tap **Home** to scroll back to the top. When connected, you can open a post, start composing or navigate to another section while the timeline loads. The account menu and timeline changes wait for X’s controls. While a post is still cached, tapping it opens the post on X. Replies, likes and video playback require the live site.
 
@@ -70,9 +70,7 @@ Xen encrypts this cache with AES-GCM using an Android Keystore key. It stores on
 
 Cached posts can appear before X rechecks a previous session. Anyone who can open Xen on your unlocked device may see it. A saved post can remain visible after it changes or disappears on X. A website layout change or a prompt that appears without a route change can evade the checks.
 
-You can capture Home, posts, profiles, messages and connection errors. These screens can also appear in recordings and Android’s recent apps preview. Xen requests screenshot protection at startup, through sign-in redirects until Home opens, and on recognized account selection, verification and settings pages.
-
-Xen uses the page address to decide when to protect the screen. It checks for in-page navigation once a second while active. A prompt can appear in a capture before the next check or if the address stays the same.
+Xen allows screenshots and screen recordings on every screen, including startup, sign-in, verification, account selection and settings. These screens can also appear in Android’s recent apps preview. Pause screen sharing before entering private information and check captures for sensitive details before sharing them.
 
 ## Build and install
 

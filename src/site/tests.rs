@@ -17,7 +17,6 @@ use std::{
 #[derive(Default)]
 struct WebView {
     url: &'static str,
-    protected: bool,
     preview: Option<Preview>,
     backgrounded: bool,
 }
@@ -61,15 +60,6 @@ pub(super) fn saved_preview() -> Option<SavedHome> {
 
 thread_local! {
     static CURRENT: RefCell<Arc<Mutex<WebView>>> = RefCell::default();
-}
-
-pub(super) async fn secure(enabled: bool) -> login::Result<()> {
-    CURRENT.with_borrow(|view| view.lock().unwrap().protected = enabled);
-    Ok(())
-}
-
-fn protected() -> bool {
-    CURRENT.with_borrow(|view| view.lock().unwrap().protected)
 }
 
 pub(super) async fn leave_home() -> login::Result<()> {
@@ -127,7 +117,6 @@ fn boot(
         } else {
             login::LOGIN
         },
-        protected: false,
         preview,
         backgrounded: false,
     }));
@@ -377,6 +366,27 @@ fn home_actions_work_while_waiting_for_the_first_live_post() -> Result<(), Strin
 }
 
 #[test]
+fn saved_home_can_scroll_to_the_last_post_return_to_the_top_and_clear() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, network) = boot(storage, Some(Preview::Posts), NetworkKind::None)?;
+    app.wait_for("Saved post 1")?;
+    for control in ["Home", "Following"] {
+        app.scroll("id:saved-feed", Points(3000.))?;
+        app.wait_for("Saved post 20")?;
+        app.press("Saved post 20")?;
+        app.wait_for("Reconnect to open this post on X.")?;
+        app.press(control)?;
+        app.wait_for("Saved post 1")?;
+    }
+    app.scroll("id:saved-feed", Points(3000.))?;
+    app.press("Clear saved posts")?;
+    app.wait_for("You’re offline. Reconnect and try again.")?;
+    assert!(!app.screen().shows("Saved post 1"));
+    assert!(network.requests().is_empty());
+    Ok(())
+}
+
+#[test]
 fn restored_posts_yield_to_live_home_even_after_scrolling() -> Result<(), String> {
     for (scroll, ready) in [
         (false, "xen:ready"),
@@ -509,7 +519,6 @@ fn a_loaded_document_with_only_the_logo_still_offers_recovery() -> Result<(), St
     app.wait_for("Reload")?;
     controls_appear(&mut app)?;
     assert!(!app.screen().shows("Reload"));
-    assert!(protected());
     assert_eq!(storage.entries(), before);
     app.wait(Duration::from_secs(12))?;
     assert!(app.screen().texts().is_empty());
@@ -519,8 +528,10 @@ fn a_loaded_document_with_only_the_logo_still_offers_recovery() -> Result<(), St
 }
 
 #[test]
-fn public_sign_in_redirects_stay_protected_until_home() -> Result<(), String> {
-    let (mut app, _) = start(MemoryStorage::new([]))?;
+fn public_sign_in_redirects_do_not_resume_a_session_before_home() -> Result<(), String> {
+    let storage = MemoryStorage::new([]);
+    let (mut app, _) = start(storage.clone())?;
+    let signed_out = storage.entries();
     for url in [
         login::LOGIN,
         "https://x.com/",
@@ -528,12 +539,10 @@ fn public_sign_in_redirects_stay_protected_until_home() -> Result<(), String> {
         "https://x.com/continue?step=sign-in",
     ] {
         navigate(&mut app, url)?;
-        assert!(protected(), "{url}");
+        assert_eq!(storage.entries(), signed_out, "{url}");
     }
     navigate(&mut app, login::HOME)?;
-    assert!(!protected());
-    navigate(&mut app, "https://x.com/lee/status/42")?;
-    assert!(!protected());
+    assert_ne!(storage.entries(), signed_out);
     Ok(())
 }
 
@@ -553,18 +562,21 @@ fn a_saved_session_can_redirect_through_login_before_the_document_finishes() -> 
     );
     app.wait(Duration::from_millis(50))?;
     assert_eq!(app.screen().count("id:home-preview")?, 0);
-    navigate(&mut app, "https://x.com/continue")?;
-    assert!(protected());
-    navigate(&mut app, login::HOME)?;
-    assert!(!protected());
+    for url in ["https://x.com/continue", login::HOME] {
+        navigate(&mut app, url)?;
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
+    }
     Ok(())
 }
 
 #[test]
-fn screenshots_follow_the_visible_page_even_without_a_document_reload() -> Result<(), String> {
+fn account_pages_keep_the_gesture_inset_despite_late_tab_messages() -> Result<(), String> {
     let (mut app, _) = start(MemoryStorage::new([]))?;
-    assert!(protected());
-    for (url, expected) in [
+    app.set_environment("gesture navigation", |env| {
+        env.safe_area.bottom = Points(24.);
+    })?;
+    controls_appear(&mut app)?;
+    for (url, inset) in [
         (login::HOME, false),
         ("https://x.com/lee/status/42", false),
         ("https://x.com/account/access?next=/home", true),
@@ -581,21 +593,24 @@ fn screenshots_follow_the_visible_page_even_without_a_document_reload() -> Resul
         (login::LOGIN, true),
     ] {
         navigate(&mut app, url)?;
-        assert_eq!(protected(), expected, "{url}");
+        message(&mut app, "xen:tabs")?;
+        let height = app.screen().layout("id:x.com")?.unwrap().bounds.size.height;
+        assert_eq!(height, Points(if inset { 866. } else { 890. }), "{url}");
     }
     Ok(())
 }
 
 #[test]
-fn sign_in_stays_protected_until_the_destination_finishes_loading() -> Result<(), String> {
-    let (mut app, _) = start(MemoryStorage::new([]))?;
+fn sign_in_only_resumes_after_home_finishes_loading() -> Result<(), String> {
+    let storage = MemoryStorage::new([]);
+    let (mut app, _) = start(storage.clone())?;
+    let signed_out = storage.entries();
     let id = app.screen().id("id:x.com")?;
-    for (url, loading, expected) in [
-        (login::HOME, true, true),
-        (login::HOME, false, false),
-        ("https://x.com/account/access", true, true),
-        (login::HOME, true, true),
-        (login::HOME, false, false),
+    for (url, loading) in [
+        (login::HOME, true),
+        ("https://x.com/account/access", true),
+        (login::HOME, true),
+        (login::HOME, false),
     ] {
         app.engine().control().dispatch_event(
             id,
@@ -606,13 +621,17 @@ fn sign_in_stays_protected_until_the_destination_finishes_loading() -> Result<()
             ]),
         );
         app.wait(Duration::from_millis(50))?;
-        assert_eq!(protected(), expected, "{url}, loading={loading}");
+        assert_eq!(
+            storage.entries() == signed_out,
+            loading,
+            "{url}, loading={loading}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn connection_errors_can_be_shared_and_retry_protects_the_new_form() -> Result<(), String> {
+fn retry_reopens_sign_in_after_a_connection_error() -> Result<(), String> {
     let (mut app, _) = start(MemoryStorage::new([]))?;
     let id = app.screen().id("id:x.com")?;
     app.engine().control().dispatch_event(
@@ -623,11 +642,10 @@ fn connection_errors_can_be_shared_and_retry_protects_the_new_form() -> Result<(
         },
     );
     app.wait_for("Try again")?;
-    app.wait(Duration::from_millis(100))?;
-    assert!(!protected());
+    assert_eq!(app.screen().count("id:x.com")?, 0);
     app.press("Try again")?;
     app.wait_for("id:x.com")?;
-    assert!(protected());
+    assert_eq!(app.screen().count("id:home-preview")?, 0);
     Ok(())
 }
 
@@ -682,16 +700,15 @@ fn saved_website_and_reader_sessions_remain_signed_in_on_upgrade() -> Result<(),
         assert!(network.requests().is_empty());
         drop(app);
         let (mut app, _) = start(storage)?;
-        assert!(protected());
         navigate(&mut app, login::HOME)?;
-        assert!(!protected());
         assert_eq!(app.screen().count("id:x.com")?, 1);
     }
     Ok(())
 }
 
 #[test]
-fn adding_an_account_preserves_home_and_secures_the_chooser_and_login() -> Result<(), String> {
+fn adding_an_account_keeps_the_existing_session_through_the_chooser_and_login() -> Result<(), String>
+{
     let storage = MemoryStorage::new([]);
     let (mut app, network) = start(storage.clone())?;
     navigate(&mut app, login::HOME)?;
@@ -703,7 +720,6 @@ fn adding_an_account_preserves_home_and_secures_the_chooser_and_login() -> Resul
         "https://x.com/i/flow/login?redirect_after_login=%2Fhome",
     ] {
         navigate(&mut app, page)?;
-        assert!(protected());
         assert_eq!(app.screen().id("id:x.com")?, website);
         assert_eq!(storage.entries(), saved);
     }
@@ -716,7 +732,6 @@ fn adding_an_account_preserves_home_and_secures_the_chooser_and_login() -> Resul
     assert_eq!(app.screen().count("id:home-preview")?, 0);
     navigate(&mut app, login::HOME)?;
     controls_appear(&mut app)?;
-    assert!(!protected());
     assert!(app.screen().texts().is_empty());
     Ok(())
 }

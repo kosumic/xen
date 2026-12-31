@@ -2,15 +2,22 @@
 //! its timeline. Cached posts and pictures never cross into JavaScript.
 mod home;
 
+#[cfg(target_os = "android")]
+use super::android::preview::load;
+
 use super::{
     BACKGROUND, BLUE, Browser, PhoneLayout, SLOW_START_SECONDS, Screen, action,
     cache::{MAX_AGE, Media, Post},
     login,
 };
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::{
+    element::{Image, ImageSrc},
+    prelude::*,
+};
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,6 +25,8 @@ const INK: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xd9d9d9);
 const SECONDARY: AdaptiveColor = AdaptiveColor::rgb(0x536471, 0x7c838a);
 const RULE: AdaptiveColor = AdaptiveColor::rgb(0xeff3f4, 0x2f3336);
 const SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xeff3f4, 0x16181c);
+const AVATAR: f32 = 48.;
+const ROW_PADDING: f32 = 12.;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct CachedCard {
@@ -37,7 +46,7 @@ pub(super) struct CachedRow {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct SavedFeed {
-    pub posts: Vec<CachedRow>,
+    pub posts: Arc<[CachedRow]>,
     pub tab: u16,
     pub labels: Vec<String>,
     pub sizes: Vec<[u16; 2]>,
@@ -79,11 +88,11 @@ impl Preview {
     pub fn restore(self) -> impl Future<Output = ()> {
         let ticket = self.request.get().wrapping_add(1);
         self.request.replace(ticket);
+        // Start disk and Keystore work while the first WebView is being built.
+        let read = self.content.get_untracked().is_none().then(load);
         async move {
-            if self.content.get_untracked().is_some() || self.request.get() != ticket {
-                return;
-            }
-            let saved = load().await;
+            let Some(read) = read else { return };
+            let saved = read.await;
             if self.request.get() == ticket && login::saved() && keyboard_height().0 == 0. {
                 self.content.set(saved.map(Rc::new));
             }
@@ -190,7 +199,7 @@ impl Preview {
     }
 
     fn feed(self, app: Browser, feed: &SavedFeed, list: ElementRef) -> View {
-        let posts = &feed.posts;
+        let posts = feed.posts.clone();
         let typography = feed
             .typography
             .map(|value| value.map(|n| f32::from(n) / font_scale()))
@@ -210,13 +219,31 @@ impl Preview {
             }
         });
         let heights = stored(vec![Cell::new(0.); posts.len()]);
-        let rows = view()
+        let row = move |(i, post): (usize, &CachedRow)| {
+            post_row(app, post, clock, typography).on_layout(move |bounds: &Bounds<Points>| {
+                heights.with(|rows| rows[i].set(bounds.size.height.0));
+            })
+        };
+
+        // Only size the first batch once. Changes to X's header must leave
+        // the scroll view and its measured post positions intact.
+        let first = untracked(|| first_screen(app, &posts));
+        let mut rows = view()
             .w_full()
-            .children(posts.iter().enumerate().map(|(i, row)| {
-                post_row(app, row, clock, typography).on_layout(move |bounds: &Bounds<Points>| {
-                    heights.with(|rows| rows[i].set(bounds.size.height.0));
-                })
-            }))
+            .children(posts.iter().enumerate().take(first).map(row));
+        if first < posts.len() {
+            let more = signal(false);
+            request_animation_frame(move |_| more.set(true));
+            rows = rows.child(when(more, move || {
+                posts
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .map(row)
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let rows = rows
             .child(when(
                 move || {
                     matches!(app.screen.get(), Screen::Offline | Screen::Failed(_))
@@ -270,7 +297,7 @@ impl Preview {
                 .iter()
                 .filter(|row| time.saturating_sub(row.saved) < MAX_AGE)
                 .cloned()
-                .collect::<Vec<_>>();
+                .collect::<Arc<[_]>>();
             if fresh.is_empty() {
                 self.dismiss();
             } else {
@@ -292,7 +319,7 @@ impl Preview {
                         .bg(BACKGROUND)
                         .child(self.recovery(app))
                         .child(
-                            image(src.clone())
+                            cached_image(src.clone())
                                 .w_full()
                                 .h_full()
                                 .accessibility_elements_hidden(true),
@@ -325,6 +352,28 @@ fn age(now: u64, timestamp: u64) -> String {
         3600..86400 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
     }
+}
+
+fn cached_image(source: ImageSrc) -> Image {
+    image(source).fade_duration(0.)
+}
+
+// A card has a known height. A reflowed post is at least as tall as
+// its padded avatar, even when there's no text to measure.
+fn first_screen(app: Browser, posts: &[CachedRow]) -> usize {
+    let insets = safe_area();
+    let mut remaining =
+        window().height.0 - insets.top.0 - insets.bottom.0 - home::height(app) - home::BAR;
+    for (i, row) in posts.iter().enumerate() {
+        remaining -= match &row.card {
+            Some(card) => f32::from(card.height),
+            None => AVATAR + ROW_PADDING * 2.,
+        };
+        if remaining <= 0. {
+            return i + 1;
+        }
+    }
+    posts.len()
 }
 
 fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f32; 2]) -> View {
@@ -362,7 +411,12 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
                     .h(px(h.into()))
                     .rounded(px(14.))
                     .overflow_hidden()
-                    .child(image(frame).w_full().h_full().object_fit(ResizeMode::Cover))
+                    .child(
+                        cached_image(frame)
+                            .w_full()
+                            .h_full()
+                            .object_fit(ResizeMode::Cover),
+                    )
             });
         return button
             .w_full()
@@ -371,7 +425,7 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
             ))
             .flex_shrink_0()
             .child(
-                image(card.image.clone())
+                cached_image(card.image.clone())
                     .w_full()
                     .h(px(card.height.into()))
                     .object_fit(ResizeMode::Cover),
@@ -393,8 +447,8 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
         None => author.clone(),
     };
     let avatar = view()
-        .w(px(48.))
-        .h(px(48.))
+        .w(px(AVATAR))
+        .h(px(AVATAR))
         .flex_shrink_0()
         .rounded_full()
         .overflow_hidden()
@@ -403,7 +457,7 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
         .bg(SURFACE);
     let avatar = match &row.avatar {
         Some(src) => avatar.child(
-            image(src.clone())
+            cached_image(src.clone())
                 .w_full()
                 .h_full()
                 .object_fit(ResizeMode::Cover),
@@ -459,7 +513,7 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
                 .overflow_hidden()
                 .bg(SURFACE)
                 .child(
-                    image(photo.clone())
+                    cached_image(photo.clone())
                         .w_full()
                         .max_h(px(396.))
                         .object_fit(ResizeMode::Contain),
@@ -488,18 +542,17 @@ fn post_row(app: Browser, row: &CachedRow, clock: Signal<u64>, [size, line]: [f3
         .gap(px(8.))
         .pl(px(8.))
         .pr(px(12.))
-        .py(px(12.))
+        .py(px(ROW_PADDING))
         .border_b(px(0.5))
         .border_color(RULE)
         .child(avatar)
         .child(content)
 }
 
+#[cfg(not(target_os = "android"))]
 async fn load() -> Option<SavedHome> {
-    #[cfg(target_os = "android")]
-    return super::android::preview::load().await;
-    #[cfg(all(test, not(target_os = "android")))]
+    #[cfg(test)]
     return super::tests::saved_preview();
-    #[cfg(all(not(test), not(target_os = "android")))]
+    #[cfg(not(test))]
     None
 }

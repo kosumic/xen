@@ -7,7 +7,11 @@ use nsh::jni::{
     errors::Result,
     objects::{GlobalRef, JByteArray, JObject, JValue},
 };
-use nsh_core::element::ImageSrc;
+use nsh_core::{
+    element::ImageSrc,
+    geometry::{Size, px},
+    picker,
+};
 
 const MAX_PIXELS: i32 = 2_100_000;
 
@@ -210,56 +214,28 @@ impl Bitmap {
     }
 }
 
-pub(super) fn thumbnail(env: &mut JNIEnv<'_>, data: Option<String>) -> Result<Option<ImageSrc>> {
-    let Some(bytes) = data.and_then(|s| STANDARD.decode(s).ok()) else {
-        return Ok(None);
-    };
-    env.with_local_frame(12, |env| decode(env, &bytes))
+// Keep the cache JPEG compressed. NSH decodes local data images on its
+// image workers only when a row mounts. A size up front keeps layout stable.
+pub(super) fn thumbnail(encoded: String) -> Option<ImageSrc> {
+    let bytes = STANDARD.decode(&encoded).ok()?;
+    jpeg_source(&bytes, encoded)
 }
 
-pub(super) fn decode(env: &mut JNIEnv<'_>, encoded: &[u8]) -> Result<Option<ImageSrc>> {
-    let bytes = env.byte_array_from_slice(encoded)?;
-    let bitmap = env
-        .call_static_method(
-            "android/graphics/BitmapFactory",
-            "decodeByteArray",
-            "([BII)Landroid/graphics/Bitmap;",
-            &[
-                JValue::Object(&bytes),
-                JValue::Int(0),
-                JValue::Int(encoded.len() as i32),
-            ],
-        )?
-        .l()?;
-    if bitmap.is_null() {
-        return Ok(None);
+pub(super) fn legacy(bytes: &[u8]) -> Option<ImageSrc> {
+    jpeg_source(bytes, STANDARD.encode(bytes))
+}
+
+fn jpeg_source(bytes: &[u8], encoded: String) -> Option<ImageSrc> {
+    if !bytes.starts_with(&[0xff, 0xd8]) || !bytes.ends_with(&[0xff, 0xd9]) {
+        return None;
     }
-    let w = env.call_method(&bitmap, "getWidth", "()I", &[])?.i()?;
-    let h = env.call_method(&bitmap, "getHeight", "()I", &[])?.i()?;
-    let Some(len) = w.checked_mul(h).filter(|n| (1..=MAX_PIXELS).contains(n)) else {
-        return Ok(None);
-    };
-    let pixels = env.new_int_array(len)?;
-    env.call_method(
-        &bitmap,
-        "getPixels",
-        "([IIIIIII)V",
-        &[
-            JValue::Object(&pixels),
-            JValue::Int(0),
-            JValue::Int(w),
-            JValue::Int(0),
-            JValue::Int(0),
-            JValue::Int(w),
-            JValue::Int(h),
-        ],
-    )?;
-    env.call_method(bitmap, "recycle", "()V", &[])?;
-    let mut colors = vec![0; len as usize];
-    env.get_int_array_region(&pixels, 0, &mut colors)?;
-    let rgba: Vec<u8> = colors
-        .into_iter()
-        .flat_map(|color| color.rotate_left(8).to_be_bytes())
-        .collect();
-    Ok(Some(ImageSrc::rgba(w as u32, h as u32, rgba)))
+    let size = picker::image_size(bytes)?;
+    let (w, h) = (size.width.0, size.height.0);
+    if w <= 0 || h <= 0 || w.checked_mul(h)? > MAX_PIXELS {
+        return None;
+    }
+    Some(
+        ImageSrc::from(format!("data:image/jpeg;base64,{encoded}"))
+            .size(Size::new(px(w as f32), px(h as f32))),
+    )
 }

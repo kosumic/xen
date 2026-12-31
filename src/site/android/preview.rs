@@ -265,30 +265,40 @@ async fn save(frame: Frame, sample: Sample) {
 fn restore(data: &[u8], time: u64, display: [u16; 4]) -> Option<SavedHome> {
     // Preserve the existing single-picture format on upgrade.
     if data.starts_with(&[0xff, 0xd8]) {
-        return optional(|env| bitmap::decode(env, data)).map(SavedHome::Image);
+        return bitmap::legacy(data).map(SavedHome::Image);
     }
     let archive = Archive::decode(data, time)?;
     let posts = archive
         .posts
         .into_iter()
         .map(|entry| {
-            let photo = optional(|env| bitmap::thumbnail(env, entry.photo));
+            // A saved card already contains the avatar and any static
+            // photo. A video needs its separately captured still as well.
             let card = entry
                 .card
-                .filter(|card| {
-                    archive.display == display && (card.video.is_none() || photo.is_some())
-                })
+                .filter(|_| archive.display == display)
                 .and_then(|card| {
                     Some(CachedCard {
-                        image: optional(|env| bitmap::thumbnail(env, Some(card.image)))?,
+                        image: bitmap::thumbnail(card.image)?,
                         height: card.height,
                         video: card.video,
                     })
                 });
+            let photo = if card.as_ref().is_none_or(|c| c.video.is_some()) {
+                entry.photo.and_then(bitmap::thumbnail)
+            } else {
+                None
+            };
+            let card = card.filter(|c| c.video.is_none() || photo.is_some());
+            let avatar = if card.is_none() {
+                entry.avatar.and_then(bitmap::thumbnail)
+            } else {
+                None
+            };
             CachedRow {
                 post: entry.post,
                 saved: entry.saved,
-                avatar: optional(|env| bitmap::thumbnail(env, entry.avatar)),
+                avatar,
                 photo,
                 card,
             }
@@ -305,17 +315,18 @@ fn restore(data: &[u8], time: u64, display: [u16; 4]) -> Option<SavedHome> {
             Vec::new()
         },
         footer: (archive.display == display)
-            .then(|| optional(|env| bitmap::thumbnail(env, archive.footer)))
+            .then(|| archive.footer.and_then(bitmap::thumbnail))
             .flatten(),
-        account: optional(|env| bitmap::thumbnail(env, archive.account)),
+        account: archive.account.and_then(bitmap::thumbnail),
     }))
 }
 
-pub(crate) async fn load() -> Option<SavedHome> {
-    let path = path()?;
+pub(crate) fn load() -> impl Future<Output = Option<SavedHome>> {
+    let path = path();
     let session = current();
     let display = display();
-    let result = blocking(move || {
+    let task = blocking(move || {
+        let path = path?;
         let _io = FILE_IO.lock().unwrap();
         if current() != session {
             return None;
@@ -327,10 +338,11 @@ pub(crate) async fn load() -> Option<SavedHome> {
             let _ = fs::remove_file(path);
         }
         saved
-    })
-    .await
-    .ok()?;
-    (current() == session).then_some(result).flatten()
+    });
+    async move {
+        let saved = task.await.ok()??;
+        (current() == session).then_some(saved)
+    }
 }
 
 const CHECK_HOME: &str = concat!(
@@ -395,7 +407,7 @@ impl Recorder {
         (current() == self.session
             && lifecycle() == Lifecycle::Active
             && keyboard_height().0 == 0.
-            && !browser.protected.get()
+            && !browser.restricted.get()
             && browser.page.get() == Some(login::Page::Home)
             && login::saved())
         .then_some(sample)
@@ -426,7 +438,7 @@ impl Recorder {
         }
         if self.cooldown != 0
             || keyboard_height().0 != 0.
-            || browser.protected.get()
+            || browser.restricted.get()
             || !login::saved()
         {
             return;

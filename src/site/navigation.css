@@ -422,6 +422,12 @@ button[data-xen-block]:active {
   }
 }
 
+/* WebView's software snapshot can squash the text above a playing video.
+   Give the video its own stacking context without moving the controls. */
+:root[data-xen-home] main article video {
+  isolation: isolate;
+}
+
 /* Only full-size Home rows with a leading avatar column. X uses a separate
    article for quoted posts, and may reuse a row while scrolling. */
 :root[data-xen-home] main :is(

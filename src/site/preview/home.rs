@@ -3,7 +3,7 @@
 use super::*;
 use nsh_core::canvas::{LineCap, LineJoin, svg_path};
 
-const BAR: f32 = 56.;
+pub(super) const BAR: f32 = 56.;
 
 pub(super) fn live_height(app: Browser) -> Option<f32> {
     if !matches!(app.screen.get(), Screen::Website(_)) {
@@ -85,7 +85,7 @@ fn footer(app: Browser, list: ElementRef, strip: Option<ImageSrc>) -> View {
         .border_t(px(0.5))
         .border_color(RULE)
         .child(strip.map(|src| {
-            image(src)
+            cached_image(src)
                 .absolute()
                 .inset_0()
                 .w_full()
@@ -156,7 +156,7 @@ impl Preview {
             .justify_center();
         avatar = if let Some(src) = &feed.account {
             avatar.child(
-                image(src.clone())
+                cached_image(src.clone())
                     .w_full()
                     .h_full()
                     .object_fit(ResizeMode::Cover),

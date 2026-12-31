@@ -13,16 +13,12 @@ pub const LOGIN: &str = "https://x.com/i/flow/login";
 pub const HOME: &str = "https://x.com/home";
 
 #[cfg(target_os = "android")]
-pub(super) use super::android::{leave_home, page_status, secure};
+pub(super) use super::android::{leave_home, page_status};
 #[cfg(all(not(target_os = "android"), test))]
-pub(super) use super::tests::{leave_home, page_status, secure};
+pub(super) use super::tests::{leave_home, page_status};
 #[cfg(all(not(target_os = "android"), not(test)))]
 pub(super) async fn page_status(_: nsh_core::NodeId) -> Option<PageStatus> {
     None
-}
-#[cfg(all(not(target_os = "android"), not(test)))]
-pub(super) async fn secure(_: bool) -> Result<()> {
-    Ok(())
 }
 #[cfg(all(not(target_os = "android"), not(test)))]
 pub(super) async fn leave_home() -> Result<()> {
@@ -59,7 +55,7 @@ pub(super) fn valid_post_id(id: &str) -> bool {
 }
 
 impl Page {
-    pub fn protected(self) -> bool {
+    pub fn sensitive(self) -> bool {
         matches!(self, Self::Login | Self::Accounts | Self::Sensitive)
     }
 }
@@ -78,8 +74,8 @@ pub(super) fn page(url: &str) -> Option<Page> {
         "/account/switch" | "/i/jf/onboarding/web" => Page::Accounts,
         path if path.starts_with("/i/jf/onboarding/web/") => Page::Accounts,
         path => {
-            // Verification and settings can open while signed in. Protect
-            // those paths without clearing the start-page preference.
+            // Verification and settings can open while signed in. Keep them
+            // out of the cache without clearing the start-page preference.
             let path = path.trim_start_matches('/').to_ascii_lowercase();
             let mut parts = path.split('/');
             match (parts.next()?, parts.next()) {
@@ -110,12 +106,7 @@ pub(super) fn saved() -> bool {
     )
 }
 
-pub(super) async fn open() -> Result<&'static str> {
-    // A saved session can redirect to sign-in before Home appears.
-    secure(true).await?;
-    if saved() {
-        return Ok(HOME);
-    }
+pub(super) async fn prepare_sign_in() -> Result<()> {
     // X can open the login form while other accounts are still signed in.
     // Only an explicit local reset may erase the shared website session.
     // Keep the reset pending across a failed clear or a process restart.
@@ -123,8 +114,7 @@ pub(super) async fn open() -> Result<&'static str> {
     if Storage::get_item(KEY).as_deref() == Some(CLEAR_ALL) {
         super::android::clear().await?;
     }
-    forget()?;
-    Ok(LOGIN)
+    forget()
 }
 
 pub(super) fn request_clear() -> Result<()> {

@@ -74,7 +74,8 @@ struct Browser {
     // Keep provisional locations separate from completed session changes.
     location: Stored<Option<Page>>,
     page: Stored<Option<Page>>,
-    protected: Stored<bool>,
+    // Keep autoplay and Home sampling off during sign-in and sensitive redirects.
+    restricted: Stored<bool>,
     signing_in: Stored<bool>,
     phone_layout: Signal<PhoneLayout>,
     back_available: Stored<bool>,
@@ -88,44 +89,46 @@ struct Browser {
 
 impl Browser {
     fn open(self) {
-        if !login::saved() {
-            self.preview.dismiss();
-            self.pending_url.replace(None);
-        }
         self.location.replace(None);
         self.retry_height.set(0);
         self.page.replace(None);
         self.phone_layout.set(PhoneLayout::Page);
-        self.protected.replace(true);
+        self.restricted.replace(true);
         self.back_available.replace(false);
         self.notice.set(None);
         self.waiting.set(Some(0));
         self.screen.set(Screen::Preparing);
-        self.owner.run(|| {
-            spawn(async move {
-                let url = match login::open().await {
-                    Ok(url) => url,
-                    Err(message) => {
-                        self.pending_url.replace(None);
-                        self.preview.dismiss();
-                        self.screen.set(Screen::Failed(message));
-                        return;
-                    }
-                };
-                if url != login::HOME || self.pending_url.with(|target| target.is_some()) {
-                    self.preview.dismiss();
-                } else if !network().online() {
-                    // A known offline start needs no WebView or timeout.
-                    // Keep the normal recovery screen if Android evicted Home.
-                    self.preview.restore().await;
-                    self.screen.set(Screen::Offline);
-                    return;
-                } else {
-                    self.owner.run(|| spawn(self.preview.restore()));
-                }
-                self.screen.set(Screen::Website(url));
-            })
-        });
+        if !login::saved() {
+            self.preview.dismiss();
+            self.pending_url.replace(None);
+            self.owner.run(|| {
+                spawn(async move {
+                    self.screen.set(match login::prepare_sign_in().await {
+                        Ok(()) => Screen::Website(login::LOGIN),
+                        Err(message) => Screen::Failed(message),
+                    });
+                })
+            });
+            return;
+        }
+        if self.pending_url.with(|target| target.is_some()) {
+            self.preview.dismiss();
+        } else {
+            // Begin the read before building the first WebView. A known
+            // offline start needs only the saved feed and recovery actions.
+            let restore = self.preview.restore();
+            if !network().online() {
+                self.owner.run(|| {
+                    spawn(async move {
+                        restore.await;
+                        self.screen.set(Screen::Offline);
+                    })
+                });
+                return;
+            }
+            self.owner.run(|| spawn(restore));
+        }
+        self.screen.set(Screen::Website(login::HOME));
     }
 
     fn notify(self, message: &'static str) {
@@ -165,7 +168,7 @@ impl Browser {
         // Don't background a post or prompt that opened while we waited.
         self.view.node() != Some(node)
             || !login::saved()
-            || self.protected.get()
+            || self.restricted.get()
             || keyboard_height().0 > 0.
             || login::page_status(node)
                 .await
@@ -211,7 +214,7 @@ impl Browser {
                 if matches!(page, Some(Page::Home) | None) {
                     if status.as_ref().is_some_and(|s| {
                         s.page == Some(Page::Home) && s.can_go_back && s.progress == 100
-                    }) && !self.protected.get()
+                    }) && !self.restricted.get()
                         && self.keep_home_open(node).await
                     {
                         return;
@@ -286,23 +289,6 @@ impl Browser {
         }
     }
 
-    fn protect_screen(self, enabled: bool) {
-        if self.protected.replace(enabled) == enabled {
-            return;
-        }
-        self.update_playback();
-        self.owner.run(|| {
-            spawn(async move {
-                // A redirect may already have changed the destination.
-                if self.protected.get() == enabled
-                    && let Err(message) = login::secure(enabled).await
-                {
-                    self.screen.set(Screen::Failed(message));
-                }
-            })
-        });
-    }
-
     fn navigated(self, page: Page, can_go_back: bool, loading: bool) {
         if !matches!(self.screen.get(), Screen::Website(_)) {
             return;
@@ -312,8 +298,14 @@ impl Browser {
         if page != Page::Home {
             self.retry_height.set(0);
         }
-        if page.protected() {
+        if page.sensitive() {
             self.phone_layout.set(PhoneLayout::Page);
+            self.pending_url.replace(None);
+            // A login redirect can finish before the next document callback.
+            #[cfg(target_os = "android")]
+            if !self.signing_in.get() && (!self.restricted.get() || self.page.get().is_none()) {
+                android::preview::clear();
+            }
         } else if changed {
             // The URL may arrive before the replacement header. Both reading
             // surfaces draw behind the clock, so keep the WebView in place.
@@ -330,18 +322,6 @@ impl Browser {
                 _ => {}
             }
         }
-        if page.protected() {
-            self.pending_url.replace(None);
-        }
-        // Discard the old cache even if X immediately redirects away from
-        // sign-in, before Android finishes loading the login document.
-        #[cfg(target_os = "android")]
-        if page.protected()
-            && !self.signing_in.get()
-            && (!self.protected.get() || self.page.get().is_none())
-        {
-            android::preview::clear();
-        }
         // X can move a signed-out user to a landing page outside /i/flow
         // while the page still asks for their email, password or a code.
         if page == Page::Login {
@@ -350,12 +330,12 @@ impl Browser {
             self.signing_in.replace(false);
         }
         // The previous form may still be visible during a page load.
-        let protect = page.protected() || self.signing_in.get();
-        if protect || !loading {
-            self.protect_screen(protect);
+        let restricted = page.sensitive() || self.signing_in.get();
+        if (restricted || !loading) && self.restricted.replace(restricted) != restricted {
+            self.update_playback();
         }
         if loading {
-            if changed && !protect && login::saved() {
+            if changed && !restricted && login::saved() {
                 // A history navigation can already have its controls.
                 // Reconcile just once, never reset the inset on each poll.
                 self.view.inject_java_script(PAGE_SCRIPT);
@@ -409,7 +389,7 @@ impl Browser {
             && keyboard_height().0 == 0.
             && self.waiting.get().is_none()
             && !self.preview.showing()
-            && !self.protected.get();
+            && !self.restricted.get();
         let autoplay = active && !network().constrained;
         if self.view.node().is_some() {
             self.view.inject_java_script(format!(
@@ -437,13 +417,13 @@ impl Browser {
             }
         };
         // X can mount the tabs before the last script finishes loading.
-        // Handle those insets without relaxing screenshot protection.
+        // Keep the ordinary insets for account prompts and sign-in.
         let layout = match self.location.get() {
             None => PhoneLayout::Page,
             Some(page)
-                if page.protected()
+                if page.sensitive()
                     || self.signing_in.get()
-                    || (self.protected.get() && !login::saved()) =>
+                    || (self.restricted.get() && !login::saved()) =>
             {
                 PhoneLayout::Page
             }
@@ -596,8 +576,7 @@ impl Browser {
             .injected_java_script_before_content(PAGE_SCRIPT.to_owned())
             .injected_java_script(PAGE_SCRIPT.to_owned())
             .on_message(move |message: &str| {
-                // Session state and screenshot protection come exclusively
-                // from Android navigation, never from the page bridge.
+                // Only Android navigation can confirm the session state.
                 if message == "xen:video-attached" {
                     self.update_playback();
                 }
@@ -760,14 +739,7 @@ impl Browser {
     }
 
     fn failure(self, message: &'static str) -> View {
-        let host = view()
-            .flex_1()
-            // Wait until the old WebView is gone before lifting protection.
-            .on_layout(move |_: &_| {
-                if matches!(self.screen.get(), Screen::Offline | Screen::Failed(_)) {
-                    self.protect_screen(false);
-                }
-            });
+        let host = view().flex_1();
         // Expose only one set of recovery actions to screen readers.
         if self.preview.showing() {
             return host;
@@ -816,7 +788,7 @@ pub fn root() -> View {
         screen: signal(Screen::Preparing),
         location: stored(None),
         page: stored(None),
-        protected: stored(true),
+        restricted: stored(true),
         signing_in: stored(false),
         phone_layout: signal(PhoneLayout::Page),
         back_available: stored(false),

@@ -23,6 +23,28 @@ The evidence below comes from the manifest, packaged layout XML, resource values
 | Notifications and chat | The manifest declares Firebase messaging, notification dispatch and a chat reply receiver. | Read notifications and messages in X. Xen has no separate push service or Android quick reply. |
 | Sign-in | The package includes activities for login, challenges, verification and WebAuthn. | X handles all sign-in prompts. Xen keeps the website session inside its own WebView. |
 
+## Home startup and profile transitions in Xen 0.6.29
+
+On a signed-in Pixel 9 Pro on Wi-Fi, three repeat cold starts of a timing build of 0.6.27 took 234–269 ms to submit the first frame with a saved post. Live posts took 3.00–3.74 seconds. Saving the new posts took another 1.41–2.27 seconds. Closing Home quickly could leave the next launch without a recent copy.
+
+One slower launch after an update to a timing build of 0.6.28 took 2.03 seconds for the first saved frame and 5.53 seconds for live posts. The page started its feed request around 3.11 seconds and received the response around 4.63 seconds. All 41 eligible requests that reached Xen’s script cache were hits. These timings start at process creation. They describe different launches and do not establish a speed difference between versions.
+
+Xen now checks for readable posts when Android first shows a new Home document. Empty post boxes and spinners keep the local feed in place. A signed-in launch with no usable cache shows Home controls and placeholders. The first confirmed Home feed gets two early scroll checks. [Saving](../src/site/android/preview.rs) still requires a stable foreground view, a completed document and two matching samples. A failed write can be retried.
+
+In the Pixel recording, the same content jumped by 153 physical pixels, sometimes 306 pixels in a single frame, on entry to a profile and on Back. Android was moving the WebView by the height of the status bar while the page changed its own padding independently. Xen now keeps the same full-height view while the site replaces the header. A matching profile banner can fill the top edge before either toolbar arrives. [The route checks](../tests/routes.html) exercise delayed controls, a failed navigation and history changing before the outgoing banner disappears.
+
+On an Android 16 emulator with WebView 133, a generated timeline opened a profile and returned to Home four times. The test sampled 419 animation frames per build. In 0.6.28 the viewport height changed in 231 frames, the banner was displaced in 116 and the header was displaced in 211. In 0.6.29 all three counts were zero. A second test showed the banner five frames before the controls while Home still reserved space for its two-row header. Matching the height of that spacer kept the banner in place across four more round trips and 439 frames. The emulator used a 117 px status inset. The standalone route checks also exercised the Pixel’s 68 CSS pixel inset.
+
+For startup, two temporary builds ran in alternating order on the same emulator at 960 × 2142 pixels, 360 dpi and 1.3× text size. Both kept six generated posts across cold starts. After a warm-up pair the local site waited 3.3 seconds before adding posts on each visit.
+
+| Median across eight pairs | 0.6.28 | 0.6.29 |
+| --- | ---: | ---: |
+| Process start to first saved frame submitted | 1.23 s | 1.18 s |
+| Process start to first live post detected | 4.25 s | 4.19 s |
+| First detection to writing the new cache file | 1.83 s | 0.73 s |
+
+The first save was earlier in all eight pairs. In six separate pairs with an in-place install before each launch, the median time to the saved frame went from 2.11 to 1.77 seconds and time to live posts went from 4.26 to 4.79 seconds. Process startup varied considerably. With an unrelated image taking five seconds to load in four more install pairs, the median delay between adding the posts and detecting them fell from 489 to 315 ms. These measurements time the app’s response to a local page. They cannot predict the time X takes to return new posts.
+
 ## Cached Home with screenshots enabled
 
 Xen now allows screenshots throughout startup and sign-in. After an in-place update on the emulator, a screenshot showed the empty sign-in form. The original APK hid the window. See [session privacy](../README.md#session-privacy) for what can appear in captures.

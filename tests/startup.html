@@ -9,6 +9,7 @@
   #result {margin:0;padding:1em;color:white;background:#145b91}
   #result.pass {background:#006841}
   #result.fail {background:#af2020}
+  .pending {opacity:0}
 </style>
 <p id="result">Checking startup…</p>
 <main></main>
@@ -34,6 +35,9 @@
     <button data-compose-fab="true">Post</button><button disabled>Next</button>
     <div role="progressbar">Loading…</div>
     <article aria-busy="true">Loading post…</article>
+    <article style="height:52px"></article>
+    <article><div role="progressbar">Loading post…</div></article>
+    <div style="opacity:0"><article>Still hidden</article></div>
     <div aria-busy="true"><div data-testid="tweet">Placeholder</div></div>
     <div aria-hidden="true"><article><button>Loading action</button></article></div>
     <div role="alert" style="height:1px;width:1px;overflow:hidden">Status</div>
@@ -46,6 +50,7 @@
     history.replaceState({}, "", "/home");
     for (const [name, content] of [
       ["post", '<article data-testid="tweet">A visible post</article>'],
+      ["media-only post", '<article><video width="120" height="60"></video></article>'],
       ["timeline cell", '<div data-testid="tweet">A post with no article tag</div>'],
       ["empty timeline", '<div data-testid="emptyState">No posts</div>'],
       ["retry", '<button>Try again</button>'],
@@ -143,6 +148,20 @@
     main.firstElementChild.removeAttribute("aria-busy");
     await paint();
     expect(ready, "Missed a post becoming ready in place");
+
+    for (const reveal of [
+      node => node.classList.remove("pending"),
+      node => node.style.opacity = "1",
+    ]) {
+      main.innerHTML = '<div class="pending"><article>A post waiting to appear</article></div>';
+      let visible = false;
+      watchStartup(() => visible = true);
+      await paint();
+      expect(!visible, "A transparent post displaced saved Home");
+      reveal(main.firstElementChild);
+      await paint();
+      expect(visible, "A post made visible in place had to wait for the next poll");
+    }
 
     main.innerHTML = `
       <article data-testid="tweet"><a href="/studio/status/123?s=1"><time>4m</time></a>

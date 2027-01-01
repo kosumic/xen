@@ -1,7 +1,6 @@
 // The one-second foreground check also covers history and CSS-only changes.
 // Watch new content between checks so a usable page can take over immediately.
 function watchStartup(onReady, onRetry) {
-  if (!document.body) return;
   const key = Symbol.for("dev.kosumi.xen.startup");
   if (window[key]) return window[key]();
 
@@ -40,12 +39,28 @@ function watchStartup(onReady, onRetry) {
     '[role="menu"],[aria-modal="true"],[data-testid="sheetDialog"],[data-testid="Drawer-Header"],[data-slot="xds-menu-content"]';
   const main = ':is(main,[role="main"],[data-testid="primaryColumn"])';
   const cards = 'article,[role="article"],[data-testid="tweet"]';
-  function hasPosts() {
-    return Array.from(document.querySelectorAll(cards)).some(card =>
-      !card.closest('[aria-busy="true"],[aria-hidden="true"],[inert]') && visible(card));
+  const spinner = '[role="progressbar"]';
+  function hasPosts(watch = false) {
+    // X can reserve an article's full height before its content arrives.
+    // A spinner or an empty box should never displace readable posts.
+    for (const card of document.querySelectorAll(cards)) {
+      if (card.closest('[aria-busy="true"],[aria-hidden="true"],[inert],[hidden]')) continue;
+      if (card.checkVisibility && !card.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) {
+        // X can reveal an already mounted post by restyling its wrapper.
+        // Ignore unrelated animation and style changes elsewhere on Home.
+        if (watch) for (let node = card; node; node = node.parentElement) {
+          observer.observe(node, {attributeFilter:["style", "class"]});
+        }
+        continue;
+      }
+      if (!visible(card)) continue;
+      if (card.querySelector('video,canvas,[data-testid="tweetPhoto"] img')) return true;
+      if (card.querySelector(spinner) && !card.querySelector('[data-testid="tweetText"],[data-slot="post-text"]')) continue;
+      if (card.innerText.trim() || card.querySelector('img,[role="img"]')) return true;
+    }
+    return false;
   }
   const retryLabel = action => /^(?:Retry|Try again)$/i.test((action.innerText ?? action.textContent).trim());
-  const spinner = '[role="progressbar"]';
   function retryButton() {
     if (!onRetry || !/^\/home\/?$/.test(location.pathname) || location.search || location.hash) return;
     for (const action of document.querySelectorAll(main + ' :is(button,[role="button"])')) {
@@ -95,7 +110,7 @@ function watchStartup(onReady, onRetry) {
 
     if (/^\/home\/?$/.test(location.pathname)) {
       // X mounts the header, tabs and compose button before the timeline.
-      if (hasPosts()) return "posts";
+      if (hasPosts(true)) return "posts";
       const retry = retryButton();
       if (retry) return retry;
       if (any('[role="alert"],[data-testid="emptyState" i],[data-testid="error-detail" i]')) return true;
@@ -140,6 +155,9 @@ function watchStartup(onReady, onRetry) {
   function check(recover) {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
+    // Android can commit before the parser has added the body. The
+    // document observer will check again as soon as it appears.
+    if (!document.body) return;
     const result = ready();
     // Keep the site's actual error and its hit target above the local
     // rows. An empty timeline with Retry is still waiting for live posts.

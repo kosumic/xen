@@ -6,7 +6,7 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 
 - The website handles sign-in, verification, timelines, media, messages, account actions and sign-out. [The Android comparison](docs/android-reference.md) describes the differences from the official app.
 - To add another account, tap your profile photo at the top left, then **More (⋯) → Add an existing account**. To switch, long-press the photo and choose the other account. These are [X’s mobile web controls](https://help.x.com/en/managing-your-account/managing-multiple-x-accounts). Their availability and appearance depend on X. All accounts in Xen share one website session.
-- On phones, Home and individual posts can scroll behind Android’s status icons and gesture handle. The header moves with the feed. A short swipe can leave just part of it visible. Reverse the swipe to bring it back. A fading blur keeps the time and battery readable.
+- On phones, Home, individual posts and recognized profiles share a full-height view. The feed can scroll behind Android’s status icons and gesture handle. The header moves with the feed. A short swipe can leave just part of it visible. Reverse the swipe to bring it back. A fading blur keeps the time and battery readable.
 - On a recognized profile, the banner scrolls behind the title and the profile tabs pin below it. On an individual post, **Post your reply** opens X’s editor when Xen can identify that post’s reply button.
 - To block an author on a live phone timeline or in a reply, tap the **red circle with a slash** beside **⋯**. **One tap confirms the block on X.** The shortcut appears on Home, Explore, search results, lists and bookmarks. Profile pages and the original post inside a thread keep their ordinary menus. Xen checks the author against both the menu item and confirmation heading. If it can’t verify both English labels, use X’s own menu.
 - When X confirms a block and offers **Unblock**, an **Account blocked** banner floats below the status bar. Tap **Undo** while the banner is visible, about six seconds on the tested Pixel. After it disappears, you can still unblock the account from its profile. [Blocking removes follows](https://help.x.com/en/using-x/blocking-and-unblocking-accounts). Undo won’t restore them.
@@ -26,7 +26,7 @@ Xen opens the mobile X website in a single, full-screen Android WebView. It is a
 
 ## Home cache
 
-Read Home normally to fill the cache. When you pause scrolling, Xen saves up to 30 recent posts from the last recognized Home tab, with the last screen of posts first. It can also save your account picture, the timeline labels, bottom tab icons, author pictures, photos and a still frame from a visible video. It makes no separate requests for media or posts.
+Read Home normally to fill the cache. Xen starts saving once the first posts settle on a fully loaded Home page and checks again when you pause scrolling. It keeps up to 30 recent posts from the last recognized Home tab, with the last screen of posts first. It can also save your account picture, the timeline labels, bottom tab icons, author pictures, photos and a still frame from a visible video. It makes no separate requests for media or posts.
 
 Xen reads the saved feed while it opens the live page. It lays out enough posts to fill the screen first, then adds the rest. Complete posts can keep their last displayed layout, including line breaks, badges and counts. Xen fits older or partly visible posts to the current screen using saved text and thumbnails. It also does this after you change the display size, theme or text scale. Media that wasn't visible or couldn't be captured may appear as a label.
 
@@ -36,9 +36,9 @@ Xen makes the website’s controls available as soon as they appear. The saved r
 
 If X shows “Something went wrong. Try reloading.” on Home, tap X’s **Retry**. Recent posts can stay visible below the button. If the same error is still visible three seconds after your tap, Xen reloads Home once. Leaving the page or opening a menu cancels that fallback.
 
-When there are no saved posts, a progress line appears after two seconds. **Reload** becomes available after eight seconds if X is still loading without a Retry button. You can keep reading saved posts while X downloads its scripts.
+If you’re signed in and online but have no saved posts, Home shows placeholders while the first posts load. You can open Search, Notifications, Direct Messages or Compose right away. **Reload** becomes available after eight seconds if X is still loading without a Retry button. During sign-in, a progress line appears after two seconds.
 
-If Home is still blank or showing a spinner after about 12 seconds in the foreground, Xen can reload it once automatically. It skips this step if you interact with the website, X offers Retry, a prompt appears or the device is offline. The reload starts a fresh request. [Time to live posts](docs/android-reference.md#timeline-blocking-and-home-recovery-in-xen-0626) still depends on X and your connection.
+If Home is still blank or showing a spinner after about 12 seconds in the foreground, Xen can reload it once automatically. It skips this step if you interact with the website, X offers Retry, a prompt appears or the device is offline. The reload starts a fresh request. [Time to live posts](docs/android-reference.md#home-startup-and-profile-transitions-in-xen-0629) still depends on X and your connection.
 
 When Android reports that you’re offline, Home opens from the cache and refreshes when you reconnect. If a page load fails, **Try again** retries it and **Close** reveals the error screen.
 

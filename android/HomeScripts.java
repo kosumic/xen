@@ -17,7 +17,7 @@ import java.util.concurrent.Executors;
 
 /** One WebView owns Home. Its service worker can make the script requests itself. */
 public final class HomeScripts {
-    private static final String HOME = "https://x.com/home";
+    public static final String HOME = "https://x.com/home";
     private static volatile ScriptCache cache;
 
     private HomeScripts() {}

@@ -44,7 +44,7 @@ pub(super) struct CachedRow {
     pub card: Option<CachedCard>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct SavedFeed {
     pub posts: Arc<[CachedRow]>,
     pub tab: u16,
@@ -67,6 +67,7 @@ pub(super) enum SavedHome {
 pub(super) struct Preview {
     request: Stored<u64>,
     content: Signal<Option<Rc<SavedHome>>>,
+    loading: Signal<bool>,
     // Row and its top in the viewport, only after the user scrolls.
     position: Stored<Option<(usize, i32)>>,
     // Zero opens the site's account drawer. Timelines are one-based.
@@ -78,6 +79,7 @@ impl Preview {
         Self {
             request: stored(0),
             content: signal(None),
+            loading: signal(false),
             position: stored(None),
             pending: stored(None),
         }
@@ -85,15 +87,19 @@ impl Preview {
 
     // Reserve the request before spawning, so even a page that becomes
     // interactive in the same frame can invalidate the pending read.
-    pub fn restore(self) -> impl Future<Output = ()> {
+    pub fn restore(self, online_start: bool) -> impl Future<Output = ()> {
         let ticket = self.request.get().wrapping_add(1);
         self.request.replace(ticket);
+        self.loading.set(false);
         // Start disk and Keystore work while the first WebView is being built.
         let read = self.content.get_untracked().is_none().then(load);
         async move {
             let Some(read) = read else { return };
             let saved = read.await;
             if self.request.get() == ticket && login::saved() && keyboard_height().0 == 0. {
+                // Only show placeholders after a miss. A cache hit goes
+                // straight to real posts without an intermediate frame.
+                self.loading.set(online_start && saved.is_none());
                 self.content.set(saved.map(Rc::new));
             }
         }
@@ -103,6 +109,7 @@ impl Preview {
         self.request.replace(self.request.get().wrapping_add(1));
         self.position.replace(None);
         self.pending.replace(None);
+        self.loading.set(false);
         self.content.set(None);
     }
 
@@ -125,16 +132,16 @@ impl Preview {
     }
 
     pub fn showing(self) -> bool {
-        self.content.get().is_some()
+        self.content.get().is_some() || self.loading.get()
     }
 
     pub fn reveal_retry(self, height: u16) {
         // Always prioritize the live Retry button, even when there's no
         // room for a post below it or we only have a legacy screenshot.
         if height as f32 + 160. > window().height.0 - safe_area().top.0 - safe_area().bottom.0
-            || matches!(
+            || !matches!(
                 self.content.get_untracked().as_deref(),
-                Some(SavedHome::Image(_))
+                Some(SavedHome::Posts(_))
             )
         {
             self.dismiss();
@@ -145,7 +152,7 @@ impl Preview {
         match self.content.get().as_deref() {
             Some(SavedHome::Posts(_)) => home::live_height(app).is_none(),
             Some(SavedHome::Image(_)) => true,
-            None => false,
+            None => self.loading.get() && home::live_height(app).is_none(),
         }
     }
 
@@ -312,27 +319,33 @@ impl Preview {
 
     pub fn overlay(self, app: Browser) -> impl IntoElement {
         dynamic(move || {
-            self.content.get().map(|saved| {
-                let body = match &*saved {
-                    SavedHome::Image(src) => view()
-                        .flex_1()
-                        .bg(BACKGROUND)
-                        .child(self.recovery(app))
-                        .child(
-                            cached_image(src.clone())
-                                .w_full()
-                                .h_full()
-                                .accessibility_elements_hidden(true),
-                        ),
-                    SavedHome::Posts(feed) => self.home(app, feed),
-                };
+            let body = match self.content.get().as_deref() {
+                Some(SavedHome::Image(src)) => view()
+                    .flex_1()
+                    .bg(BACKGROUND)
+                    .child(self.recovery(app))
+                    .child(
+                        cached_image(src.clone())
+                            .w_full()
+                            .h_full()
+                            .accessibility_elements_hidden(true),
+                    ),
+                Some(SavedHome::Posts(feed)) => self.home(app, feed),
+                None if self.loading.get() => self.home(app, &SavedFeed::default()),
+                None => return None,
+            };
+            Some(
                 view()
-                    .test_id("home-preview")
+                    .test_id(if self.loading.get() {
+                        "loading-home"
+                    } else {
+                        "home-preview"
+                    })
                     .absolute()
                     .inset_0()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(body)
-            })
+                    .child(body),
+            )
         })
     }
 }

@@ -37,6 +37,7 @@ pub(super) struct PageStatus {
 pub(super) enum Page {
     Home,
     Post,
+    Profile,
     Login,
     Accounts,
     Sensitive,
@@ -86,6 +87,26 @@ pub(super) fn page(url: &str) -> Option<Page> {
                 }) =>
                 {
                     Page::Post
+                }
+                // A profile URL can arrive before the site's Back button,
+                // banner or tabs. Only the page can confirm its layout.
+                (name, None | Some("with_replies" | "highlights" | "media" | "articles"))
+                    if parts.next().is_none()
+                        && valid_handle(name)
+                        && !matches!(
+                            name,
+                            "i" | "home"
+                                | "explore"
+                                | "search"
+                                | "notifications"
+                                | "messages"
+                                | "compose"
+                                | "jobs"
+                                | "tos"
+                                | "privacy"
+                        ) =>
+                {
+                    Page::Profile
                 }
                 _ => Page::Other,
             }

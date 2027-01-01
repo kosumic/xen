@@ -82,7 +82,13 @@
     decoration.dataset.testid = "placementTracking";
     main.querySelector("article").append(decoration);
     await paint();
-    expect(sampleHome().rows.every(row => row.card), "The appearance of a complete visible post was lost");
+    const complete = sampleHome().rows;
+    if (innerWidth < 512) {
+      expect(complete.every(row => row.card), "The appearance of a complete visible post was lost");
+    } else {
+      expect(complete.every(row => !row.card && row.post.text) && complete[1].photo,
+        "Wide layouts should save text and thumbnails without a full-width picture of the row");
+    }
     const cover = document.createElement("div");
     const box = main.querySelector("img").getBoundingClientRect();
     cover.style.cssText = "position:fixed;z-index:10;background:red;left:" + box.left + "px;top:" + box.top + "px;width:110px;height:60px";
@@ -136,8 +142,13 @@
       document.documentElement.setAttribute("data-xen-home", "");
       video.style.cssText = "width:75vw;height:100vh;display:block;object-fit:cover";
       const portrait = sampleHome(true);
-      expect(portrait.rows[0].card && portrait.rows[0].continuation?.[2] === innerHeight &&
-        portrait.stills.some(image => image.row === 0), "A tall video lost its heading or thumbnail");
+      if (innerWidth < 512) {
+        expect(portrait.rows[0].card && portrait.rows[0].continuation?.[2] === innerHeight &&
+          portrait.stills.some(image => image.row === 0), "A tall video lost its heading or thumbnail");
+      } else {
+        expect(portrait.rows[0].post.media === "video" && !portrait.rows[0].card && !portrait.rows[0].continuation,
+          "A wide layout should keep the video post without a cropped heading");
+      }
       video.style.height = "0";
       expect(!sampleHome(true).stills.length, "A hidden video supplied pixels");
       main.style.padding = "";

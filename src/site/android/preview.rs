@@ -223,9 +223,9 @@ fn encode(frame: &Frame, sample: Sample, time: u64, previous: Option<Archive>) -
     archive.encode(time)
 }
 
-async fn save(frame: Frame, sample: Sample) {
-    let Some(path) = path() else { return };
-    let _ = blocking(move || {
+async fn save(frame: Frame, sample: Sample) -> Option<()> {
+    let path = path()?;
+    blocking(move || {
         let _io = FILE_IO.lock().unwrap();
         if current() != frame.session {
             return None;
@@ -256,10 +256,12 @@ async fn save(frame: Frame, sample: Sample) {
         let session = SESSION.lock().unwrap();
         if *session != frame.session || fs::rename(&tmp, &path).is_err() {
             let _ = fs::remove_file(&tmp);
+            return None;
         }
         Some(())
     })
-    .await;
+    .await
+    .ok()?
 }
 
 fn restore(data: &[u8], time: u64, display: [u16; 4]) -> Option<SavedHome> {
@@ -352,13 +354,13 @@ const CHECK_HOME: &str = concat!(
 );
 
 #[derive(Default)]
-pub(crate) struct Probe {
+struct Probe {
     waiting: Option<u64>,
     result: Option<Sample>,
 }
 
 impl Probe {
-    pub fn receive(&mut self, message: &str) {
+    fn receive(&mut self, message: &str) {
         if let Some((ticket, json)) = message.split_once(':')
             && let Ok(ticket) = ticket.parse::<u64>()
             && self.waiting == Some(ticket)
@@ -369,8 +371,78 @@ impl Probe {
     }
 }
 
-#[derive(Default)]
+// The first visible posts can arrive just after a one-second location poll.
+// Start checking for a stable viewport then, without polling the WebView
+// more often throughout the lifetime of the app.
+#[derive(Clone, Copy)]
 pub(crate) struct Recorder {
+    owner: Owner,
+    state: Stored<Option<Recording>>,
+    reply: Stored<Probe>,
+    started: Stored<Option<u64>>,
+}
+
+impl Recorder {
+    pub(crate) fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            state: stored(Some(Recording::default())),
+            reply: stored(Probe::default()),
+            started: stored(None),
+        }
+    }
+
+    pub(crate) fn receive(self, message: &str) {
+        self.reply.with(|probe| probe.receive(message));
+    }
+
+    pub(crate) fn first_posts(self, browser: crate::site::Browser) {
+        let Some(node) = browser.view.node() else {
+            return;
+        };
+        let session = current();
+        // The first live feed may follow sign-in or appear before the
+        // document finishes. Start once when Android confirms this Home.
+        if browser.page.get() != Some(login::Page::Home)
+            || browser.restricted.get()
+            || self.started.replace(Some(session)) == Some(session)
+        {
+            return;
+        }
+        self.owner.run(|| {
+            spawn(async move {
+                // Let the live frame and any restored scroll position settle.
+                // Both samples must still be on a fully loaded, visible Home.
+                for delay in [80, 200] {
+                    timer(Duration::from_millis(delay)).await;
+                    if session != current()
+                        || browser.view.node() != Some(node)
+                        || browser.waiting.get().is_some()
+                        || lifecycle() != Lifecycle::Active
+                    {
+                        return;
+                    }
+                    let Some(status) = super::page_status(node).await else {
+                        return;
+                    };
+                    self.tick(browser, status.home_scroll).await;
+                }
+            })
+        });
+    }
+
+    pub(crate) async fn tick(self, browser: crate::site::Browser, scroll: Option<i32>) {
+        // Only one pair of probes may own the WebView reply at a time.
+        let Some(mut state) = self.state.replace(None) else {
+            return;
+        };
+        state.tick(browser, scroll, self.reply).await;
+        self.state.replace(Some(state));
+    }
+}
+
+#[derive(Default)]
+struct Recording {
     session: u64,
     previous: Option<i32>,
     saved: Option<(i32, u64)>,
@@ -378,7 +450,7 @@ pub(crate) struct Recorder {
     ticket: u64,
 }
 
-impl Recorder {
+impl Recording {
     // Verify the same posts, offsets and pictures both before and after the
     // draw. An account switch or delayed reply discards the entire sample.
     async fn sample(
@@ -413,7 +485,7 @@ impl Recorder {
         .then_some(sample)
     }
 
-    pub(crate) async fn tick(
+    async fn tick(
         &mut self,
         browser: crate::site::Browser,
         scroll: Option<i32>,
@@ -477,9 +549,11 @@ impl Recorder {
                 return;
             }
             sample.stills = stills;
-            self.saved = Some(stamp);
-            self.cooldown = 3;
-            spawn(save(frame, sample));
+            // A failed write should be retried even if the feed stays still.
+            if save(frame, sample).await.is_some() {
+                self.saved = Some(stamp);
+                self.cooldown = 3;
+            }
         }
     }
 }

@@ -28,7 +28,16 @@
 +        }
 +
          /**
-@@ -555,2 +567,9 @@
+@@ -368,2 +380,8 @@
+             applyNoScroll(view);
++            // The new document can show posts before onPageFinished. At
++            // onPageStarted an evaluation can still see the previous page.
++            if (HomeScripts.HOME.equals(url) && url.equals(view.getUrl())) {
++                mounter.eventMap(id, Native.MESSAGE, new String[] {"data"},
++                        new Object[] {"xen:home-visible"});
++            }
+         }
+@@ -555,2 +573,9 @@
 -        android.widget.FrameLayout cover = new android.widget.FrameLayout(getContext());
 +        android.widget.FrameLayout cover = new android.widget.FrameLayout(getContext()) {
 +            private final android.view.GestureDetector videoPress = VideoMenu.detector(web);
@@ -39,7 +48,7 @@
 +            }
 +        };
          cover.setBackgroundColor(android.graphics.Color.BLACK);
-@@ -656,2 +675,3 @@
+@@ -656,2 +681,3 @@
                  inlineUrl = null;
 +                HomeScripts.start((String) source[1]);
                  web.loadUrl((String) source[1]);

@@ -120,6 +120,51 @@ fn compose(app: Browser) -> View {
         .child(view().absolute().w(px(2.)).h(px(16.)).bg(rgb(0xffffff)))
 }
 
+// One static drawing keeps the first layout small on an empty cache.
+// Only the real Home controls are interactive while the website starts.
+fn loading_feed() -> View {
+    view()
+        .flex_1()
+        .bg(BACKGROUND)
+        .role(AccessibilityRole::Progressbar)
+        .label("Loading Home")
+        .child(
+            canvas(|| {
+                let screen = window();
+                let width = (screen.width.0 - 92.).max(0.);
+                let color = if dark() { SURFACE.dark } else { SURFACE.light };
+                let mut paint = Painter::new()
+                    .fill_style(color)
+                    .stroke_style(color)
+                    .line_width(12_f32)
+                    .line_cap(LineCap::Round);
+                let mut y = 0.;
+                for end in [0.72, 0.46, 0.85, 0.58].into_iter().cycle() {
+                    if y >= screen.height.0 {
+                        break;
+                    }
+                    paint = paint
+                        .begin_path()
+                        .arc(32_f32, y + 40., AVATAR / 2., 0_f32, std::f32::consts::TAU)
+                        .fill()
+                        .begin_path();
+                    for (line, fraction) in [0.45, 1., 0.96, end].into_iter().enumerate() {
+                        let top = y + 26. + line as f32 * 24.;
+                        paint = paint
+                            .move_to(70_f32, top)
+                            .line_to(70. + width * fraction, top);
+                    }
+                    paint = paint
+                        .stroke()
+                        .fill_rect(0_f32, y + 132., screen.width.0, 1_f32);
+                    y += 133.;
+                }
+                paint
+            })
+            .flex_1(),
+        )
+}
+
 impl Preview {
     fn select(self, app: Browser, index: u16) {
         if !network().online() {
@@ -189,7 +234,11 @@ impl Preview {
         if !wide {
             tabs = tabs.w_full();
         }
-        let selected = feed.tab.max(1);
+        let selected = if feed.posts.is_empty() {
+            0
+        } else {
+            feed.tab.max(1)
+        };
         for (i, label) in labels.into_iter().enumerate() {
             let index = i as u16 + 1;
             let current = selected == index;
@@ -275,7 +324,11 @@ impl Preview {
                     .accessibility_elements_hidden(move || live_height(app).is_some())
                     .child(header),
             )
-            .child(self.feed(app, feed, list))
+            .child(if feed.posts.is_empty() {
+                loading_feed()
+            } else {
+                self.feed(app, feed, list)
+            })
             .child(self.recovery(app))
             .child(
                 view()

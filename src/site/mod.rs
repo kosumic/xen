@@ -29,6 +29,14 @@ const PAGE_SCRIPT: &str = concat!(
     include_str!("accounts.js"),
     "\nwatchAccountChanges(); })();"
 );
+// Document start and completion install the page helpers. A location
+// change only needs to refresh the existing observers, without sending
+// all their source through the Android bridge again.
+const REFRESH_PAGE: &str = r#"if (window === window.top && location.origin === 'https://x.com') {
+    window[Symbol.for('dev.kosumi.xen.filter')]?.();
+    window[Symbol.for('dev.kosumi.xen.navigation')]?.refresh();
+    window[Symbol.for('dev.kosumi.xen.video')]?.refresh();
+}"#;
 const BACKGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x000000);
 const TEXT: AdaptiveColor = AdaptiveColor::rgb(0x0f1419, 0xe7e9ea);
 const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x536471, 0x8b98a5);
@@ -116,8 +124,9 @@ impl Browser {
         } else {
             // Begin the read before building the first WebView. A known
             // offline start needs only the saved feed and recovery actions.
-            let restore = self.preview.restore();
-            if !network().online() {
+            let online = network().online();
+            let restore = self.preview.restore(online);
+            if !online {
                 self.owner.run(|| {
                     spawn(async move {
                         restore.await;
@@ -188,7 +197,9 @@ impl Browser {
             if !self.back_available.get()
                 || !matches!(
                     self.page.get(),
-                    Some(Page::Post | Page::Other | Page::Sensitive | Page::Accounts)
+                    Some(
+                        Page::Post | Page::Profile | Page::Other | Page::Sensitive | Page::Accounts
+                    )
                 )
             {
                 return false;
@@ -307,13 +318,18 @@ impl Browser {
                 android::preview::clear();
             }
         } else if changed {
-            // The URL may arrive before the replacement header. Both reading
-            // surfaces draw behind the clock, so keep the WebView in place.
+            // History and the replacement header arrive independently. Keep
+            // a recognized reading surface full height until the page can
+            // report the new header or explicitly release the inset.
             match (self.phone_layout.get(), previous_location, page) {
-                (PhoneLayout::HomeTimeline(_), _, Page::Post) => {
+                (
+                    PhoneLayout::HomeTimeline(_) | PhoneLayout::Detail,
+                    _,
+                    Page::Post | Page::Profile,
+                ) => {
                     self.phone_layout.set(PhoneLayout::Detail);
                 }
-                (PhoneLayout::Detail, Some(Page::Post), Page::Home) => {
+                (PhoneLayout::Detail, Some(Page::Post | Page::Profile), Page::Home) => {
                     self.phone_layout.set(PhoneLayout::HomeTimeline(0));
                 }
                 (PhoneLayout::HomeTimeline(_) | PhoneLayout::Detail, _, _) => {
@@ -338,7 +354,7 @@ impl Browser {
             if changed && !restricted && login::saved() {
                 // A history navigation can already have its controls.
                 // Reconcile just once, never reset the inset on each poll.
-                self.view.inject_java_script(PAGE_SCRIPT);
+                self.view.inject_java_script(REFRESH_PAGE);
             }
             return;
         }
@@ -374,7 +390,7 @@ impl Browser {
         }
         // X can switch from sign-in to the timeline without a document load.
         if page != Page::Login {
-            self.view.inject_java_script(PAGE_SCRIPT);
+            self.view.inject_java_script(REFRESH_PAGE);
             self.update_playback();
             if page == Page::Home && self.waiting.get().is_none() {
                 self.view.inject_java_script(CHECK_READY);
@@ -428,10 +444,12 @@ impl Browser {
                 PhoneLayout::Page
             }
             Some(Page::Home) if matches!(requested, PhoneLayout::HomeTimeline(_)) => requested,
-            Some(Page::Post | Page::Other) if requested == PhoneLayout::Detail => requested,
+            Some(Page::Post | Page::Profile | Page::Other) if requested == PhoneLayout::Detail => {
+                requested
+            }
             // History-only navigation can also deliver the header first.
             // Hold the existing inset until Android catches up with the URL.
-            Some(Page::Home | Page::Post)
+            Some(Page::Home | Page::Post | Page::Profile)
                 if self.under_status_bar()
                     && matches!(
                         requested,
@@ -488,14 +506,17 @@ impl Browser {
         // WebView, including when returning from the background.
         let waiting = self.waiting;
         let preview = self.preview;
+        effect(move || {
+            if keyboard_height().0 > 0. && preview.showing() {
+                preview.dismiss();
+            }
+        });
         let reload = move || self.reload(initial);
         #[cfg(target_os = "android")]
-        let reply = stored(android::preview::Probe::default());
+        let recorder = android::preview::Recorder::new();
         // History-only navigations can skip both WebView callbacks. Keep the
         // URL classification local and pause the check in the background.
         spawn(async move {
-            #[cfg(target_os = "android")]
-            let mut recorder = android::preview::Recorder::default();
             let mut recovery = HOME_RECOVERY_SECONDS;
             loop {
                 timer(Duration::from_secs(1)).await;
@@ -509,9 +530,6 @@ impl Browser {
                     waiting.set(Some(seconds + 1));
                 }
                 if waiting.get().is_some() {
-                    if keyboard_height().0 > 0. {
-                        preview.dismiss();
-                    }
                     self.view.inject_java_script(CHECK_READY);
                     if recovery > 0 {
                         recovery -= 1;
@@ -538,7 +556,7 @@ impl Browser {
                     self.navigated(page, status.can_go_back, status.progress < 100);
                     #[cfg(target_os = "android")]
                     if waiting.get().is_none() {
-                        recorder.tick(self, status.home_scroll, reply).await;
+                        recorder.tick(self, status.home_scroll).await;
                     }
                 }
             }
@@ -577,6 +595,12 @@ impl Browser {
             .injected_java_script(PAGE_SCRIPT.to_owned())
             .on_message(move |message: &str| {
                 // Only Android navigation can confirm the session state.
+                if message == "xen:home-visible"
+                    && self.location.get() == Some(Page::Home)
+                    && waiting.get().is_some()
+                {
+                    self.view.inject_java_script(CHECK_READY);
+                }
                 if message == "xen:video-attached" {
                     self.update_playback();
                 }
@@ -598,6 +622,10 @@ impl Browser {
                 }
                 if message == "xen:ready" || message.starts_with("xen:ready:") {
                     self.retry_height.set(0);
+                    #[cfg(target_os = "android")]
+                    if message.starts_with("xen:ready:") {
+                        recorder.first_posts(self);
+                    }
                     if let Some(layout) = message.strip_prefix("xen:ready:")
                         && let Some(distance) = preview.scroll_distance(self, layout)
                     {
@@ -630,7 +658,7 @@ impl Browser {
                 }
                 #[cfg(target_os = "android")]
                 if let Some(sample) = message.strip_prefix("xen:preview:") {
-                    reply.with(|probe| probe.receive(sample));
+                    recorder.receive(sample);
                 }
             })
             .on_navigation_state_change(move |event: &WebNavigation| {
@@ -643,6 +671,21 @@ impl Browser {
                 };
                 if page != Page::Home {
                     preview.dismiss();
+                } else if event.loading
+                    && event.url == login::HOME
+                    && self.page.get() == Some(Page::Home)
+                    && self.location.get() == Some(Page::Home)
+                    && waiting.get().is_none()
+                    && self.pending_url.get().is_none()
+                    && !self.restricted.get()
+                    && login::saved()
+                    && keyboard_height().0 == 0.
+                {
+                    // A fresh Home document can replace a still-running
+                    // WebView. Never put a preview over an in-page Back.
+                    waiting.set(Some(0));
+                    self.phone_layout.set(PhoneLayout::Page);
+                    self.owner.run(|| spawn(preview.restore(true)));
                 }
                 self.navigated(page, event.can_go_back, event.loading);
                 if !event.loading && waiting.get().is_some() {
@@ -658,7 +701,7 @@ impl Browser {
                         && !self.signing_in.get()
                         && matches!(self.page.get(), Some(Page::Home) | None)
                     {
-                        self.owner.run(|| spawn(preview.restore()));
+                        self.owner.run(|| spawn(preview.restore(false)));
                     } else {
                         preview.dismiss();
                     }

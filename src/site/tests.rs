@@ -144,7 +144,8 @@ fn boot(
 }
 
 #[test]
-fn opening_and_closing_a_post_keeps_the_same_full_height_webview() -> Result<(), String> {
+fn opening_and_closing_posts_and_profiles_keeps_the_same_full_height_webview() -> Result<(), String>
+{
     for header_first in [true, false] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
         let (mut app, _) = start(storage)?;
@@ -164,12 +165,14 @@ fn opening_and_closing_a_post_keeps_the_same_full_height_webview() -> Result<(),
             Ok(())
         };
         full_height(&app)?;
-        for post in [
+        for destination in [
             "https://x.com/lee/status/42",
             "https://x.com/i/web/status/42?ref=home",
+            "https://x.com/Lee_2",
+            "https://x.com/lee/media?ref=profile",
         ] {
             for (url, header) in [
-                (post, "xen:detail-tabs"),
+                (destination, "xen:detail-tabs"),
                 (login::HOME, "xen:home-tabs:116"),
             ] {
                 // The website can switch headers before Android observes the new URL,
@@ -352,6 +355,86 @@ fn a_failed_timeline_keeps_the_web_retry_above_the_same_saved_posts() -> Result<
 }
 
 #[test]
+fn only_a_fresh_home_document_restores_saved_posts_after_startup() -> Result<(), String> {
+    let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+    let (mut app, _) = launch(storage, Some(Preview::Posts))?;
+    let web = app.screen().id("id:x.com")?;
+    navigate(&mut app, login::HOME)?;
+    controls_appear(&mut app)?;
+    // Back from a profile and repeated Home callbacks keep the live feed.
+    navigate(&mut app, "https://x.com/lee")?;
+    navigate(&mut app, login::HOME)?;
+    let document = |app: &mut Headless, url: &str, loading: bool| {
+        app.engine().control().dispatch_event(
+            web,
+            nsh_core::EventKind::NavigationStateChange,
+            nsh_core::EventPayload::Map(vec![
+                ("url", nsh_core::PayloadValue::Str(url.into())),
+                ("loading", nsh_core::PayloadValue::Bool(loading)),
+            ]),
+        );
+        app.wait(Duration::from_millis(100))
+    };
+    document(&mut app, login::HOME, false)?;
+    assert!(!app.screen().shows("Saved post 1"));
+    document(&mut app, "https://x.com/home?from=link", true)?;
+    assert!(!app.screen().shows("Saved post 1"));
+    document(&mut app, login::HOME, true)?;
+    app.wait_for("Saved post 1")?;
+    controls_appear(&mut app)?;
+    assert!(!app.screen().shows("Saved post 1"));
+    assert_eq!(app.screen().id("id:x.com")?, web);
+    Ok(())
+}
+
+#[test]
+fn a_signed_in_launch_without_saved_posts_can_navigate_before_x_loads() -> Result<(), String> {
+    for control in [
+        "Search",
+        "Notifications",
+        "Direct Messages",
+        "Compose a post",
+    ] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, network) = start(storage)?;
+        let web = app.screen().id("id:x.com")?;
+        app.wait_for("Loading Home")?;
+        assert_eq!(app.screen().count("id:saved-feed")?, 0);
+        app.press(control)?;
+        assert!(!app.screen().shows("Loading Home"), "{control}");
+        assert_eq!(app.screen().id("id:x.com")?, web);
+        assert!(network.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_home_gives_way_to_live_posts_prompts_and_recovery() -> Result<(), String> {
+    for event in [
+        "xen:ready",
+        "xen:ready:[[\"42\",116]]",
+        "xen:home-retry:160",
+        "xen:account-change",
+    ] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = start(storage)?;
+        let web = app.screen().id("id:x.com")?;
+        navigate(&mut app, login::HOME)?;
+        message(&mut app, "xen:home-tabs:116")?;
+        app.wait_for("Loading Home")?;
+        app.wait(Duration::from_secs(8))?;
+        app.wait_for("Reload")?;
+        assert!(!app.screen().shows("Clear saved posts"));
+        message(&mut app, event)?;
+        assert!(!app.screen().shows("Loading Home"), "{event}");
+        assert_eq!(app.screen().id("id:x.com")?, web);
+    }
+    let (app, _) = start(MemoryStorage::new([]))?;
+    assert!(!app.screen().shows("Loading Home"));
+    Ok(())
+}
+
+#[test]
 fn home_actions_work_while_waiting_for_the_first_live_post() -> Result<(), String> {
     for control in ["Search", "Notifications", "Compose a post", "Saved post 1"] {
         let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
@@ -425,6 +508,22 @@ fn a_prompt_or_account_change_always_ends_saved_reading() -> Result<(), String> 
     }
     let (app, _) = launch(MemoryStorage::new([]), Some(Preview::Posts))?;
     assert_eq!(app.screen().count("id:home-preview")?, 0);
+    Ok(())
+}
+
+#[test]
+fn opening_the_keyboard_immediately_uncovers_the_website() -> Result<(), String> {
+    for saved in [None, Some(Preview::Image), Some(Preview::Posts)] {
+        let storage = MemoryStorage::new([("web-sign-in-open".into(), "show-website".into())]);
+        let (mut app, _) = launch(storage, saved)?;
+        navigate(&mut app, login::HOME)?;
+        app.set_environment("keyboard opens", |env| env.keyboard_height = Points(320.))?;
+        assert!(!app.screen().shows("Loading Home"));
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
+        app.set_environment("keyboard closes", |env| env.keyboard_height = Points(0.))?;
+        assert_eq!(app.screen().count("id:home-preview")?, 0);
+        assert!(!app.screen().shows("Loading Home"));
+    }
     Ok(())
 }
 
@@ -765,7 +864,7 @@ fn only_the_exact_https_site_can_be_home() {
         assert_eq!(login::page(url), None);
     }
     assert_eq!(login::page("https://x.com/home/?a=1#top"), Some(Page::Home));
-    assert_eq!(login::page("https://x.com/homework"), Some(Page::Other));
+    assert!(login::page("https://x.com/homework").is_some_and(|p| p != Page::Home));
     assert_eq!(
         login::page("https://x.com/login/?next=/home"),
         Some(Page::Login)

@@ -114,6 +114,46 @@
         await check(() => near(rect(bar).top, status) && unchanged(), "header moved on " + url);
       }
       await swap("/home", [homeTabs], true);
+      // A profile first paints just its Back bar. The account and its
+      // timeline can arrive later, or never arrive for a private account.
+      await swap("/example", title, true);
+      await swap("/home", [homeTabs], false);
+      // The banner can also arrive before either navigation bar.
+      // Home's empty double-height spacer can outlive its fixed tabs.
+      const spacer = $("body > header");
+      spacer.style.height = bar.style.height = "116px";
+      await wait();
+      go("/example");
+      fixed.remove();
+      tabs.remove();
+      await frame();
+      target.insertAdjacentHTML("afterbegin", '<a id="banner" href="/example/header_photo"></a>');
+      for (let i = 0; i < 4; ++i) {
+        await frame();
+        if (!near(rect($("#banner")).top, 0)) throw Error("the banner waited for the profile controls");
+      }
+      bar.replaceChildren(...title);
+      bar.style.height = "";
+      document.body.append(fixed, tabs);
+      await check(() => near(rect($("#banner")).top, 0) && near(rect(bar).top, status) && tapped(back),
+        "a late Back button should leave the banner in place");
+      spacer.style.height = "";
+      $("#banner").remove();
+      await swap("/home", [homeTabs], false);
+      // X can also reuse the fixed container, changing its controls
+      // a few frames before the navigation entry changes.
+      for (const [url, controls] of [["/example", title], ["/home", [homeTabs]]]) {
+        bar.replaceChildren(...controls);
+        for (let i = 0; i < 4; ++i) {
+          await frame();
+          if (!near(rect(bar).top, status) || !near(rect(target).top, firstRow) || innerHeight !== viewport)
+            throw Error("viewport moved before history caught up on " + url);
+        }
+        go(url);
+        await check(() => near(rect(bar).top, status) && near(rect(target).top, firstRow),
+          "the reused header should stay in place on " + url);
+      }
+      await swap("/example/with_replies", title, false);
       await swap(post, title, false);
       await check(() => dockAt(64) && tapped(back), "reply and Back should work after reopening a post");
       dock().click();
@@ -152,11 +192,14 @@
       go("/example");
       bar.querySelector("h2").textContent = "Example";
       target.insertAdjacentHTML("afterbegin",
-        '<a id="banner" href="/example/header_photo"></a>' +
-        '<div id="identity"><a href="/example/photo">Picture</a><div data-testid="UserName">Example</div></div>' +
-        '<div id="selector"><nav><div role="tablist"><button role="tab">Posts</button><button role="tab">Media</button></div></nav></div>');
+        '<a id="banner" href="/example/header_photo"></a>');
       await wait();
       if (standalone) fit.setInsets(0, false, status);
+      await check(() => near(rect($("#banner")).top, 0) && tapped(back),
+        "a profile banner must not wait for the timeline tabs");
+      $("#banner").insertAdjacentHTML("afterend",
+        '<div id="identity"><a href="/example/photo">Picture</a><div data-testid="UserName">Example</div></div>' +
+        '<div id="selector"><nav><div role="tablist"><button role="tab">Posts</button><button role="tab">Media</button></div></nav></div>');
       await check(() => near(rect($("#banner")).top, 0) && tapped(back) && rect(back).top >= status,
         "the banner should start behind the clock while Back remains tappable");
       scrollTo(0, 620);
@@ -167,9 +210,37 @@
       await check(pinned, "the profile title and tabs should stay pinned on a short reversal");
       scrollTo(0, 0);
       await check(() => near(rect($("#banner")).top, 0) && rect($("#selector")).top > status+170, "the banner should expand again");
+      // Back can update history while the old profile is still on screen.
+      // Its banner and title must not jump while Home is being mounted.
+      go("/home");
+      for (let i = 0; i < 4; ++i) {
+        await frame();
+        if (!near(rect($("#banner")).top, 0) || !near(rect(bar).top, status))
+          throw Error("the outgoing profile moved before Home replaced it");
+      }
+      bar.replaceChildren(homeTabs);
+      for (let i = 0; i < 4; ++i) {
+        await frame();
+        if (!near(rect($("#banner")).top, 0)) throw Error("Home tabs pushed down the outgoing banner");
+      }
+      checks++;
       go("/explore");
       await check(() => near(rect(bar).top, -58) && near(rect($("#banner")).top, 58),
         "leaving a profile should restore ordinary header spacing");
+
+      // A failed navigation may leave a page with neither toolbar.
+      // Its ordinary layout must recover even if X makes no more changes.
+      target.replaceChildren();
+      go("/home");
+      await wait();
+      if (standalone) fit.setInsets(0, false, status);
+      await check(() => near(rect(target).top, firstRow), "Home failed to restore its inset");
+      go("/unavailable");
+      fixed.remove();
+      tabs.remove();
+      await new Promise(resolve => setTimeout(resolve, 650));
+      await check(() => near(rect(target).top, firstRow - status),
+        "a page without toolbars retained Home’s status bar spacing");
     }
     result.textContent = "PASS · "+checks+" scrolling page checks";
     console.log(result.textContent);

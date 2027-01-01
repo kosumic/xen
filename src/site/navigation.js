@@ -19,6 +19,11 @@ function fitMobileNavigation(css, watchBlocks) {
   const postPath = /^\/(?:[a-z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{0,19}\/?$/i;
   const timelinePath = /^\/(?:home|explore|search|i\/(?:bookmarks|lists\/\d+))\/?$/i;
   const profilePath = /^\/([a-z0-9_]{1,15})(?:\/(?:with_replies|highlights|media|articles))?\/?$/i;
+  function profileHandle(path) {
+    const name = profilePath.exec(path)?.[1];
+    if (name && !blocked.test(path) && !/^(?:i|home|explore|search|notifications|jobs|tos|privacy)$/i.test(name)) return name;
+  }
+  const readingPage = path => homePath.test(path) || postPath.test(path) || profileHandle(path);
   const profileParts = 'a[href$="/header_photo"],[data-testid="UserName"],img[src*="/profile_banners/"]';
   const header = pageHeader + ',' + timelines;
   const menus = '[role="menu"],[data-slot="xds-menu-content"],[data-testid="Drawer-Header"]';
@@ -36,7 +41,7 @@ function fitMobileNavigation(css, watchBlocks) {
   let nav, fab, path, style, route, pending = false, typing = false;
   let scroller, anchor = 0, lastY = 0;
   let masthead, layer, events, eventSpace, panel, inset = 0, travel = 0, collapse = 0;
-  let reply, replyTarget, headerSwap;
+  let reply, replyTarget, headerSwap, homeHeight = 0;
   let profile;
   const marks = [];
 
@@ -170,6 +175,7 @@ function fitMobileNavigation(css, watchBlocks) {
     const height = masthead?.getBoundingClientRect().height || 0;
     const extra = sizeEvents(height);
     if (!masthead) return;
+    if (route === "home" && masthead.querySelector(timelines)) homeHeight = height + extra;
     const hidden = travel && collapse === travel;
     travel = inset + height + extra;
     if (profile) measureProfile();
@@ -233,9 +239,7 @@ function fitMobileNavigation(css, watchBlocks) {
 
   // A profile keeps the original banner and tab strip in the document.
   // Only its title stays in the fixed layer while the posts move under it.
-  function profilePartsForPage() {
-    const handle = profilePath.exec(path)?.[1];
-    if (!handle || /^(?:home|explore|search|notifications|i)$/i.test(handle)) return;
+  function profilePartsForPage(handle) {
     const main = document.querySelector(primary);
     if (!main) return;
     const part = selector => Array.from(main.querySelectorAll(selector)).find(node => !node.closest(
@@ -246,7 +250,9 @@ function fitMobileNavigation(css, watchBlocks) {
     const banner = cover || part('img[src*="/profile_banners/"]');
     const name = part('[data-testid="UserName"]');
     let tabs = part('[role="tablist"]');
-    if (!tabs || (!banner && !name)) return;
+    // A matched cover can paint before the timeline. Place it at the
+    // top from the first frame, then pin the tabs when they arrive.
+    if (!banner && !(name && tabs)) return;
     // Use X's sticky ancestor, keeping its horizontal scroller intact.
     for (let node = tabs; node && node !== main; node = node.parentElement) {
       if (getComputedStyle(node).position === "sticky") {
@@ -258,17 +264,22 @@ function fitMobileNavigation(css, watchBlocks) {
   }
 
   function fitProfile(parts) {
-    const next = masthead && !panel && parts;
+    // History can change before the outgoing banner disappears. Keep its
+    // existing spacing until X actually replaces the profile.
+    if (headerSwap && !parts && profile?.banner?.isConnected) return;
+    // A matching banner can be the first part of a profile to paint.
+    // Apply its spacing while the fixed controls are still being replaced.
+    const next = !panel && (masthead || (headerSwap && parts?.banner)) && parts;
     if (profile && next && profile.bar === masthead && profile.tabs === next.tabs &&
-        profile.banner === next.banner && profile.name === next.name && profile.title?.isConnected) return;
+        profile.banner === next.banner && profile.name === next.name && (!masthead || profile.title?.isConnected)) return;
     const root = document.documentElement;
     if (profile) {
-      profile.tabs.removeAttribute("data-xen-profile-tabs");
-      profile.tabs.style.removeProperty("--xen-pin");
+      profile.tabs?.removeAttribute("data-xen-profile-tabs");
+      profile.tabs?.style.removeProperty("--xen-pin");
       profile.space?.removeAttribute("data-xen-profile-space");
       profile.title?.removeAttribute("data-xen-title");
       for (const key of ["--xen-cover", "--xen-tint", "--xen-title"]) {
-        profile.bar.style.removeProperty(key);
+        profile.bar?.style.removeProperty(key);
       }
       headerSize.disconnect();
       if (masthead) headerSize.observe(masthead);
@@ -278,12 +289,17 @@ function fitMobileNavigation(css, watchBlocks) {
     root.toggleAttribute("data-xen-profile", !!next);
     root.toggleAttribute("data-xen-banner", !!next?.banner);
     if (!next) return;
-    const title = masthead.querySelector('h2,[role="heading"]');
-    const space = next.banner && Array.from(document.querySelectorAll('header,[role="banner"]')).find(node =>
-      !node.contains(masthead) && !node.closest(outside) && !node.querySelector(actions) &&
-      node.getBoundingClientRect().height <= 100 && getComputedStyle(node).position !== "fixed");
+    const title = masthead?.querySelector('h2,[role="heading"]');
+    const space = next.banner && Array.from(document.querySelectorAll('header,[role="banner"]')).find(node => {
+      if (node.contains(masthead) || node.closest(outside) || node.querySelector(actions) ||
+          getComputedStyle(node).position === "fixed") return false;
+      // Home's empty two-row spacer can survive until after Back mounts.
+      const box = node.getBoundingClientRect();
+      return box.height <= 100 || (box.width >= innerWidth * .9 && !node.textContent.trim() &&
+        Math.abs(box.height - homeHeight) < 3);
+    });
     profile = {...next, bar: masthead, title, space};
-    next.tabs.setAttribute("data-xen-profile-tabs", "");
+    next.tabs?.setAttribute("data-xen-profile-tabs", "");
     title?.setAttribute("data-xen-title", "");
     space?.setAttribute("data-xen-profile-space", "");
     if (next.banner) headerSize.observe(next.banner);
@@ -292,7 +308,8 @@ function fitMobileNavigation(css, watchBlocks) {
 
   function measureProfile() {
     const {banner, name, bar, tabs} = profile;
-    tabs.style.setProperty("--xen-pin", travel + "px");
+    if (!bar) return;
+    tabs?.style.setProperty("--xen-pin", travel + "px");
     const y = Math.max(0, scrollY);
     profile.coverDistance = (banner?.getBoundingClientRect().bottom || 0) + y - travel;
     profile.titleDistance = name ? name.getBoundingClientRect().top + y - travel : profile.coverDistance;
@@ -306,27 +323,37 @@ function fitMobileNavigation(css, watchBlocks) {
 
   function moveProfile(y) {
     const {banner, bar, coverDistance, titleDistance} = profile;
+    if (!bar) return;
     const progress = distance => banner ? Math.min(1, Math.max(0, y / Math.max(1, distance))) : 1;
     bar.style.setProperty("--xen-tint", progress(coverDistance));
     bar.style.setProperty("--xen-title", progress(titleDistance));
   }
 
-  function fitHeader(bar) {
-    let next, host, row;
+  function fitHeader(bar, expired) {
+    let next, host, row, incoming;
     if (route) {
       for (const node of document.querySelectorAll(pageHeader)) {
         if (node.closest(outside) || node.contains(bar)) continue;
-        if (route === "home" ? !node.querySelector(timelines) :
-            !node.querySelector(back) || node.querySelector(timelines)) continue;
+        const tabs = node.querySelector(timelines);
+        if (!tabs && !node.querySelector(back)) continue;
+        let fixed;
         if (getComputedStyle(node).position === "fixed") {
-          host = node;
+          fixed = node;
         } else {
           // X reserves space with an in-flow header, but puts the actual
           // tabs and an optional live-events strip in a fixed layer.
           const parent = node.parentElement;
           if (!node.matches('[data-testid="TopNavBar" i]') || parent.contains(bar) ||
               getComputedStyle(parent).position !== "fixed") continue;
-          host = parent;
+          fixed = parent;
+        }
+        if ((route === "home") !== !!tabs) {
+          // X can change the fixed controls before it updates history.
+          if (!expired && inset && !typing) incoming = [node, fixed];
+          continue;
+        }
+        host = fixed;
+        if (node !== host) {
           const sibling = node.nextElementSibling;
           if (route === "home" && sibling && (sibling === events || sibling.querySelector(navigation)) &&
               getComputedStyle(sibling).position === "absolute") row = sibling;
@@ -335,8 +362,16 @@ function fitMobileNavigation(css, watchBlocks) {
         break;
       }
     }
-    const overlay = activePanel(next || headerSwap);
-    if (next || overlay) endHeaderSwap();
+    const overlay = activePanel(next || incoming || headerSwap);
+    // On Back, Home's tabs can already be in the toolbar while the
+    // previous banner still fills the top of the scrolling content.
+    const leavingBanner = route !== "profile" && profile?.banner?.isConnected;
+    if (overlay || (next && !leavingBanner)) endHeaderSwap();
+    else if (!next && incoming) {
+      holdHeader();
+      [next, host] = incoming;
+    }
+    if (headerSwap && masthead?.isConnected) return false;
     if ((!next && !headerSwap) || overlay) setTop(0);
     if (next === masthead && layer === host && events === row && panel === overlay) return false;
     headerSize.disconnect();
@@ -371,6 +406,15 @@ function fitMobileNavigation(css, watchBlocks) {
   function endHeaderSwap() {
     clearTimeout(headerSwap);
     headerSwap = undefined;
+  }
+
+  function holdHeader() {
+    if (headerSwap) return;
+    headerSwap = setTimeout(() => {
+      endHeaderSwap();
+      refresh(true);
+      reportTabs();
+    }, 500);
   }
 
   // A hidden strip still owns the inset. No scroll events cross the bridge.
@@ -477,7 +521,7 @@ function fitMobileNavigation(css, watchBlocks) {
     }
   }
 
-  function refresh() {
+  function refresh(expired = false) {
     pending = false;
     const root = document.documentElement;
     if (!root || !document.body) return;
@@ -488,31 +532,30 @@ function fitMobileNavigation(css, watchBlocks) {
     // X replaces the two headers and sometimes the bottom bar in separate
     // renders. Keep the existing padding across the gap. A real panel or a
     // different destination cancels this immediately, even without a header.
-    if (changed || !active || typing) {
+    // Losing the top bar alone on an unchanged route must release its
+    // space. The whole tab strip can also be replaced during navigation.
+    const replacing = !headerSwap && nav && !nav.isConnected;
+    if (changed || !active || typing || replacing) {
       endHeaderSwap();
-      if (active && !typing && inset > 0 &&
-          ((homePath.test(previous) && postPath.test(path)) ||
-           (postPath.test(previous) && homePath.test(path)))) {
-        headerSwap = setTimeout(() => {
-          endHeaderSwap();
-          if (!masthead) setTop(0);
-          reportTabs();
-        }, 500);
-      }
+      if (active && !typing && inset > 0 && readingPage(previous) && readingPage(path)) holdHeader();
     }
     const bar = active ? Array.from(document.querySelectorAll(navigation)).find(bottomBar) : undefined;
     const tabsOnly = inbox.test(path);
     const button = bar && !tabsOnly ? Array.from(document.querySelectorAll(compose)).find(floating) : undefined;
-    const parts = bar && !tabsOnly && !homePath.test(path) && profilePartsForPage();
-    route = !bar ? null : homePath.test(path) ? "home" : postPath.test(path) ? "post" : parts ? "profile" : null;
+    // X can mount the fixed Back bar well before the profile's tabs.
+    // Fit that bar immediately. Only pin tabs after matching the account.
+    const handle = (bar || headerSwap) && !tabsOnly && profileHandle(path);
+    const parts = handle && profilePartsForPage(handle);
+    route = !bar ? null : homePath.test(path) ? "home" : postPath.test(path) ? "post" : handle ? "profile" : null;
     root.toggleAttribute("data-xen-home", route === "home");
     root.toggleAttribute("data-xen-post", route === "post");
     // A sheet can temporarily take the bottom tabs out of the layout.
     setBlockPage?.(active && (bar || style) && (postPath.test(path) || timelinePath.test(path)) ? path : null);
-    const headerChanged = fitHeader(bar);
+    const headerChanged = fitHeader(bar, expired);
     fitProfile(parts);
     fitReply();
     fitFeed();
+    if (!bar && !headerSwap) root.removeAttribute("data-xen-nav");
     if (nav === bar && fab === button && marks.every(([node, name, parent]) => node.isConnected &&
         node.parentElement === parent && (name !== "data-xen-wrap" || controlsOnly(node)))) {
       if (nav && !style.isConnected) document.head.append(style);
@@ -530,7 +573,6 @@ function fitMobileNavigation(css, watchBlocks) {
     nav = bar;
     fab = button;
     if (!nav) {
-      root.removeAttribute("data-xen-nav");
       scroller = null;
       return reportTabs();
     }
@@ -657,7 +699,7 @@ function fitMobileNavigation(css, watchBlocks) {
         (feed && !feed.isConnected) || (masthead && !masthead.isConnected) ||
         (events && !events.isConnected) || (panel && !panel.isConnected) ||
         (replyTarget && !replyTarget.isConnected) ||
-        (profile && (!profile.tabs.isConnected || (profile.banner && !profile.banner.isConnected)))) return schedule();
+        (profile && (profile.tabs?.isConnected === false || profile.banner?.isConnected === false))) return schedule();
     if (!supportsTabs(path)) return;
     for (const change of changes) {
       if (route === "post" && !replyTarget) {
